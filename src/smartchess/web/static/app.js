@@ -246,8 +246,8 @@ function renderAbout() {
       el('p', { class: 'muted' }, 'A game review that asks what a player like you can actually play, not only what a computer would.')),
     section('How it works',
       el('p', {}, 'For each key moment of your game you get three moves. ', el('b', {}, 'Best'), ' is what Stockfish plays. ',
-        el('b', {}, 'Simplest'), ' is the move, within 0.6 pawns of the best, that you can keep up at your own level. ',
-        el('b', {}, 'Trickiest'), ' is the move, within 1 pawn, that scores best against a real opponent of their level.'),
+        el('b', {}, 'Simplest'), ' is the move, within about 0.6 pawns of the best, that you can keep playing well at your own level. ',
+        el('b', {}, 'Trickiest'), ' is the move, within about 1 pawn of the best, that scores best against a real opponent of their level.'),
       el('p', {}, 'Stockfish is the objective judge. Maia-3, a neural network trained on millions of human games, predicts which moves players of a given rating actually play. A search combines the two, and every explanation is written from those numbers.'),
       el('p', { class: 'muted small' }, 'This is a beta. The rating conversion from Chess.com to the Maia scale is approximate, and results come from a light version of the engines (Stockfish 19 lite, Maia-3 5M) so that they run in your browser.')),
     section('Privacy',
@@ -327,8 +327,8 @@ async function renderHome() {
   // On a phone the three explanations fold away, so the form and the games are on the first screen.
   const howGrid = el('section', { class: 'how-grid' },
     how('best', 'Best', 'The strongest move according to Stockfish.'),
-    how('simple', 'Simplest', 'Gives up at most 0.6 pawns to the best move, but is easy to follow up at your level.'),
-    how('tricky', 'Trickiest', 'Gives up at most 1 pawn, in exchange for more chances for the opponent to go wrong.'));
+    how('simple', 'Simplest', 'Costs at most about 0.6 pawns compared with the best move, but is easier to play well at your level.'),
+    how('tricky', 'Trickiest', 'Costs at most about 1 pawn compared with the best move, but gives your opponent more chances to go wrong.'));
   const howBlock = matchMedia('(max-width: 760px)').matches
     ? el('details', { class: 'card how-details' }, el('summary', {}, 'What are the three moves?'), howGrid)
     : howGrid;
