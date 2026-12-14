@@ -183,7 +183,7 @@ def cmd_export(args) -> int:
     from .web.export import export_site
 
     ids = export_site(Path(args.out), Path(args.data) if args.data else None, args.llm_url, args.stats_url)
-    print(f"Exported the site with {len(ids)} demo games to {Path(args.out).resolve()}")
+    print(f"Exported the site with {len(ids)} demo situations to {Path(args.out).resolve()}")
     return 0
 
 

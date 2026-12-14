@@ -2,9 +2,8 @@
 
 index.html carries <meta name="smartchess-mode" content="browser">, so the frontend
 fetches games from Chess.com or Lichess itself and runs Stockfish and Maia in the
-visitor's browser (static/dist, built by `pnpm run build`). The only data shipped
-besides the app is the demo games, hand-built records in data/games/demo*.json with
-their reviews, listed first for every visitor.
+visitor's browser (static/dist, built by `pnpm run build`). Curated interactive demo
+situations ship in static/demos.json, completely separate from the visitor's own games.
 """
 
 from __future__ import annotations
@@ -14,9 +13,7 @@ import json
 import shutil
 from pathlib import Path
 
-from ..engine import PROJECT_ROOT
 from .service import STATIC_DIR
-from .store import LocalStore
 
 MODE_META = '<meta name="smartchess-mode" content="browser">'
 # Scripts, workers, fonts and styles only from this site; the page may fetch games from
@@ -47,33 +44,28 @@ def head_meta(llm_url: str = "", build: str = "", stats_url: str = "") -> str:
   <meta name="referrer" content="no-referrer">'''
 
 
-def demos(data: Path) -> list[dict]:
-    store = LocalStore(data)
-    out = []
-    for key in store.keys("games/demo"):
-        game = store.read(key)
-        review = store.read("reviews/" + key.removeprefix("games/"))
-        if game and review:
-            out.append({"game": game, "review": review})
-    return out
+def demos(static_dir: Path = STATIC_DIR) -> list[dict]:
+    path = static_dir / "demos.json"
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_url: str = "") -> list[str]:
-    """Write the site to `out` and return the ids of its demo games."""
+    """Write the site to `out` and return the ids of its demo situations."""
     if not (STATIC_DIR / "dist" / "backend.js").exists():
         raise SystemExit("The browser bundles are missing: run `pnpm install && pnpm run build` first")
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(STATIC_DIR, out / "static", ignore=shutil.ignore_patterns("login.html", "index.html", "demos.json"))
-    shown = demos(data or PROJECT_ROOT / "data")
-    (out / "static" / "demos.json").write_text(json.dumps(shown, ensure_ascii=False), encoding="utf-8")
+    shutil.copytree(STATIC_DIR, out / "static", ignore=shutil.ignore_patterns("login.html", "index.html"))
+    shown = demos(STATIC_DIR)
 
     index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     meta = head_meta(llm_url, build_id(out / "static", index), stats_url)
     index = index.replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n  {meta}', 1)
     (out / "index.html").write_text(index, encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")  # GitHub Pages: serve every file as it is
-    return [d["game"].get("id", "") for d in shown]
+    return [d.get("id", "") for d in shown]
 
 
 def build_id(static: Path, index: str) -> str:

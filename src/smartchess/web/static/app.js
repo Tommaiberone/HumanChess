@@ -45,7 +45,7 @@ document.addEventListener('visibilitychange', async () => {
     const live = await (await fetch('./', { cache: 'no-store' })).text();
     outdated = !live.includes(`name="smartchess-build" content="${BUILD}"`);
   } catch { return; /* offline: keep this version */ }
-  if (outdated && !location.hash.startsWith('#/game/')) location.reload();
+  if (outdated && !/^#\/(game|demo)\//.test(location.hash)) location.reload();
 });
 if (BUILD) $('.site-footer')?.append(` · version ${BUILD}`);
 trackView(); // anonymous counters, see stats.js and the privacy note on the About page
@@ -54,9 +54,22 @@ let backend = null;
 async function browserBackend() {
   if (!backend) {
     const { createBackend } = await import('./dist/backend.js');
-    backend = createBackend({ base: new URL('./dist/', import.meta.url), demosUrl: new URL('./demos.json', import.meta.url), llmUrl: LLM_URL });
+    backend = createBackend({ base: new URL('./dist/', import.meta.url), llmUrl: LLM_URL });
   }
   return backend;
+}
+
+let demosCache = null;
+async function loadDemos() {
+  if (!demosCache) {
+    try {
+      const r = await fetch(new URL('./demos.json', import.meta.url));
+      demosCache = r.ok ? await r.json() : [];
+    } catch {
+      demosCache = [];
+    }
+  }
+  return demosCache;
 }
 
 async function api(path, opts) {
@@ -206,6 +219,44 @@ $('#theme-toggle').addEventListener('click', () => {
   applyTheme(next);
 });
 
+const fadedBrush = (key, color) => ({ key, color, opacity: 0.32, lineWidth: 8 });
+const BOARD_BRUSHES = {
+  best: { key: 'best', color: '#4f8a4a', opacity: 0.9, lineWidth: 12 },
+  simple: { key: 'simple', color: '#3f7cac', opacity: 0.9, lineWidth: 12 },
+  tricky: { key: 'tricky', color: '#d98a2b', opacity: 0.9, lineWidth: 12 },
+  bestFaded: fadedBrush('bestFaded', '#4f8a4a'),
+  simpleFaded: fadedBrush('simpleFaded', '#3f7cac'),
+  trickyFaded: fadedBrush('trickyFaded', '#d98a2b'),
+  played: { key: 'played', color: '#b9473f', opacity: 0.5, lineWidth: 8 },
+  hint: { key: 'hint', color: '#4f8a4a', opacity: 0.6, lineWidth: 9 },
+};
+
+function boardShapes(groups, sel, playedUci = null, hint = null) {
+  const out = [];
+  const used = new Set();
+  const selected = sel === -1 ? playedUci : groups[sel]?.c.uci;
+  const lit = groups.findIndex(g => g.c.uci === selected);
+  groups.forEach((g, i) => {
+    const role = g.roles[0];
+    out.push({ orig: g.c.uci.slice(0, 2), dest: g.c.uci.slice(2, 4), brush: i === lit ? ROLES[role].brush : `${ROLES[role].brush}Faded` });
+    g.roles.forEach(r => used.add(r));
+  });
+  if (playedUci && !groups.some(g => g.c.uci === playedUci)) {
+    out.push({ orig: playedUci.slice(0, 2), dest: playedUci.slice(2, 4), brush: 'played' });
+    used.add('played');
+  }
+  if (hint) {
+    out.push({ orig: hint.slice(0, 2), dest: hint.slice(2, 4), brush: 'hint' });
+    used.add('best');
+  }
+  return { shapes: out, used };
+}
+
+function legendItems(used) {
+  const labels = { best: 'Best', simple: 'Simplest', tricky: 'Trickiest', played: 'Your move' };
+  return [...used].map(r => el('span', {}, el('i', { class: `sw ${r}` }), labels[r]));
+}
+
 // ---------------------------------------------------------------- router
 
 let cleanup = () => {};
@@ -216,11 +267,17 @@ function route() {
   if (outdated) { location.reload(); return; }
   cleanup();
   cleanup = () => {};
+  const inBoard = /^#\/(game|demo)(\/|$)/.test(location.hash);
   // The review fills the window: the footer would only get in the way.
-  document.body.classList.toggle('in-review', /^#\/game\//.test(location.hash));
+  document.body.classList.toggle('in-review', inBoard);
+  document.body.classList.remove('compact-review');
   $('#app').classList.remove('home');
+  const topAbout = $('.top-link');
+  if (topAbout) topAbout.classList.toggle('on', location.hash === '#/about');
   const m = location.hash.match(/^#\/game\/(\w+)(?:\/(\d+))?/);
+  const dm = location.hash.match(/^#\/demo(?:\/([\w-]+))?/);
   if (m) renderReview(m[1], m[2] ? Number(m[2]) : 0);
+  else if (dm) renderDemo(dm[1] || '');
   else if (location.hash === '#/about') renderAbout();
   else renderHome();
 }
@@ -269,121 +326,632 @@ function renderAbout() {
 
 // ---------------------------------------------------------------- home
 
+function pgnHeader(text, name) {
+  const m = text.match(new RegExp(`^\\[${name}\\s+"([^"]+)"\\]`, 'm'));
+  const val = m?.[1]?.trim();
+  return val && val !== '?' ? val : '';
+}
+
 async function renderHome() {
   const app = $('#app');
-  const cfg = await api('/api/config').catch(() => ({}));
-  let user = store.get('user', '') || cfg.username || '';
-  let tc = store.get('tc', 'rapid');
-  let source = store.get('source', 'chess.com');
+  let alive = true;
+  let demoCg = null;
+  let demoTimer = null;
+  let onDemoResize = null;
+  let demoTracked = false;
+  const trackDemoOnce = () => { if (!demoTracked) { demoTracked = true; track('open.demo'); } };
+  cleanup = () => {
+    alive = false;
+    clearInterval(demoTimer);
+    if (onDemoResize) window.removeEventListener('resize', onDemoResize);
+    demoCg?.destroy();
+    demoCg = null;
+  };
 
-  const input = el('input', { class: 'input', value: user, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-  const list = el('div', { class: 'game-list' });
-  const chips = el('div', { class: 'chips' });
-  const sources = el('div', { class: 'chips sources' });
+  const [cfg, demos] = await Promise.all([
+    api('/api/config').catch(() => ({})),
+    loadDemos(),
+  ]);
+  if (!alive) return;
+
+  const getUser = src => store.get(`user.${src}`, '') || (src === 'chess.com' ? store.get('user', '') || cfg.username || '' : '');
+  const setUser = (src, val) => {
+    store.set(`user.${src}`, val);
+    if (src === 'chess.com') store.set('user', val);
+  };
+
+  const SOURCES = BROWSER
+    ? [['chess.com', 'Chess.com'], ['lichess', 'Lichess'], ['pgn', 'Paste PGN']]
+    : [['chess.com', 'Chess.com']];
   const TCS = [['rapid', 'Rapid'], ['blitz', 'Blitz'], ['bullet', 'Bullet'], ['daily', 'Daily'], ['', 'All']];
-  const SOURCES = [['chess.com', 'Chess.com'], ['lichess', 'Lichess']];
+
+  let source = store.get('source', 'chess.com');
+  if (!SOURCES.some(([v]) => v === source)) source = 'chess.com';
+  let tc = store.get('tc', 'rapid');
+  let onlyReviewed = false;
+  let loadedGames = [];
+  let loadSeq = 0;
+
+  // DOM slots for the adaptive home layout
+  const shell = el('div', { class: 'home-shell' });
+  const sourceTabs = el('div', { class: 'source-tabs', role: 'tablist', 'aria-label': 'Game source' });
+  const input = el('input', { class: 'input', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const clearBtn = el('button', {
+    class: 'input-clear', type: 'button', title: 'Clear username', 'aria-label': 'Clear username', hidden: true,
+    onclick: () => {
+      input.value = '';
+      setUser(source, '');
+      onlyReviewed = false;
+      loadedGames = [];
+      notice.hidden = true;
+      updateClear();
+      syncLayout();
+      list.replaceChildren();
+      input.focus();
+    },
+  }, '×');
+  const submitBtn = el('button', { class: 'btn primary', type: 'submit' }, 'Load games');
+  const form = el('form', { class: 'user-form', onsubmit: e => { e.preventDefault(); load(true); } },
+    el('div', { class: 'input-wrap' }, input, clearBtn), submitBtn);
+  const hint = el('p', { class: 'muted small loader-hint' },
+    BROWSER ? 'No account, no cookies. Analysis runs locally (~1–2 min per game).' : 'Enter your Chess.com username to browse recent games.');
+  const toolbar = el('div', { class: 'games-toolbar', hidden: true });
+  const chips = el('div', { class: 'chips' });
+  const countEl = el('span', { class: 'muted small games-count' });
+  toolbar.append(chips, countEl);
+  const notice = el('p', { class: 'notice small', hidden: true });
+  const list = el('div', { class: 'game-list' });
+  const accountPane = el('div', { class: 'source-pane' }, form, hint, toolbar, notice, list);
+
+  // Unified PGN pane (inside the same card, with live White/Black detection + saved PGNs)
+  let pgnColor = 'white';
+  const pgnText = el('textarea', {
+    class: 'input pgn', rows: '5',
+    placeholder: 'Paste a PGN from Chess.com, Lichess, or anywhere else:\n1. e4 e5 2. Nf3 Nc6 …',
+    'aria-label': 'PGN',
+  });
+  const whiteLabel = el('span', {}, 'I played White');
+  const blackLabel = el('span', {}, 'I played Black');
+  const whiteBtn = el('button', { class: 'side-opt on', type: 'button', onclick: () => setPgnColor('white') },
+    el('span', { class: 'piece-dot white' }), whiteLabel);
+  const blackBtn = el('button', { class: 'side-opt', type: 'button', onclick: () => setPgnColor('black') },
+    el('span', { class: 'piece-dot black' }), blackLabel);
+  const sidePick = el('div', { class: 'side-pick', role: 'group', 'aria-label': 'Your side' }, whiteBtn, blackBtn);
+  const pgnError = el('p', { class: 'error small', hidden: true });
+  const savedPgnBox = el('div', { class: 'saved-pgns', hidden: true });
+
+  function setPgnColor(c) {
+    pgnColor = c;
+    whiteBtn.classList.toggle('on', c === 'white');
+    blackBtn.classList.toggle('on', c === 'black');
+  }
+
+  pgnText.addEventListener('input', () => {
+    const w = pgnHeader(pgnText.value, 'White');
+    const b = pgnHeader(pgnText.value, 'Black');
+    whiteLabel.textContent = w ? `White · ${w}` : 'I played White';
+    blackLabel.textContent = b ? `Black · ${b}` : 'I played Black';
+  });
+
+  const pgnForm = el('form', {
+    class: 'pgn-form',
+    onsubmit: async e => {
+      e.preventDefault();
+      pgnError.hidden = true;
+      try {
+        const { id } = await post('/api/pgn', { pgn: pgnText.value, user_color: pgnColor });
+        track('pgn.ok');
+        location.hash = `#/game/${id}`;
+      } catch (err) {
+        track('pgn.fail');
+        pgnError.textContent = err.message;
+        pgnError.hidden = false;
+      }
+    },
+  }, pgnText, el('div', { class: 'pgn-row' }, sidePick, el('button', { class: 'btn primary', type: 'submit' }, 'Review this game')), pgnError);
+  const pgnPane = el('div', { class: 'source-pane', hidden: true }, pgnForm, savedPgnBox);
+
+  function updateClear() {
+    clearBtn.hidden = !input.value.trim();
+  }
+  input.addEventListener('input', updateClear);
+
+  function hasActiveUser() {
+    return source !== 'pgn' && !!input.value.trim();
+  }
+
+  function syncLayout() {
+    const active = hasActiveUser();
+    shell.classList.toggle('has-games', active);
+    hint.hidden = active;
+    toolbar.hidden = !active;
+    submitBtn.textContent = active ? 'Refresh' : 'Load games';
+  }
 
   function drawChips() {
-    chips.replaceChildren(...TCS.map(([v, label]) =>
-      el('button', { class: 'chip' + (v === tc ? ' on' : ''), type: 'button', onclick: () => { tc = v; store.set('tc', v); drawChips(); load(); } }, label)));
-    sources.replaceChildren(...SOURCES.map(([v, label]) =>
-      el('button', { class: 'chip' + (v === source ? ' on' : ''), type: 'button', onclick: () => { source = v; store.set('source', v); drawChips(); load(); } }, label)));
+    sourceTabs.replaceChildren(...SOURCES.map(([v, label]) =>
+      el('button', {
+        class: 'source-tab' + (v === source ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': String(v === source),
+        onclick: () => switchSource(v),
+      }, label)));
+
+    const reviewedCount = loadedGames.filter(g => g.review).length;
+    if (!reviewedCount) onlyReviewed = false;
+    const tcBtns = TCS.map(([v, label]) =>
+      el('button', {
+        class: 'chip' + (!onlyReviewed && v === tc ? ' on' : ''), type: 'button',
+        onclick: () => { tc = v; onlyReviewed = false; store.set('tc', v); drawChips(); load(false); },
+      }, label));
+    if (reviewedCount > 0) {
+      tcBtns.push(el('button', {
+        class: 'chip chip-reviewed' + (onlyReviewed ? ' on' : ''), type: 'button',
+        onclick: () => { onlyReviewed = !onlyReviewed; drawChips(); renderGameList(); },
+      }, `Reviewed (${reviewedCount})`));
+    }
+    chips.replaceChildren(...tcBtns);
+
     const label = `${source === 'lichess' ? 'Lichess' : 'Chess.com'} username`;
     input.placeholder = label;
     input.setAttribute('aria-label', label);
+    accountPane.hidden = source === 'pgn';
+    pgnPane.hidden = source !== 'pgn';
   }
 
-  async function load() {
-    user = input.value.trim();
-    store.set('user', user);
-    // The public site has demo games to show before anyone types a name.
-    if (!user && !BROWSER) {
-      list.replaceChildren(el('p', { class: 'muted' }, 'Enter your username to see your games.'));
-      return;
-    }
-    list.replaceChildren(...[1, 2, 3, 4].map(() => el('div', { class: 'game-row skeleton' })));
+  async function loadSavedPgns() {
+    if (!BROWSER) return;
     try {
-      const games = await api(`/api/games?user=${encodeURIComponent(user)}&time_class=${tc}&source=${encodeURIComponent(source)}`);
-      if (user) track(`list.${source === 'lichess' ? 'lichess' : 'chesscom'}.ok`);
-      if (!games.length) {
-        list.replaceChildren(el('p', { class: 'muted' }, 'No games found with this filter.'));
+      const saved = await api('/api/games?source=pgn');
+      if (!alive) return;
+      if (!saved.length) {
+        savedPgnBox.hidden = true;
+        savedPgnBox.replaceChildren();
         return;
       }
-      const rows = games.map(gameRow);
-      if (!user) rows.push(el('p', { class: 'muted small' }, 'Enter your username above to review your own games.'));
-      list.replaceChildren(...rows);
+      savedPgnBox.hidden = false;
+      savedPgnBox.replaceChildren(
+        el('p', { class: 'muted tiny saved-pgns-label' }, 'Previously pasted games in this browser'),
+        el('div', { class: 'game-list' }, ...saved.map(gameRow)),
+      );
+    } catch {
+      savedPgnBox.hidden = true;
+    }
+  }
+
+  function renderGameList() {
+    const shown = onlyReviewed ? loadedGames.filter(g => g.review) : loadedGames;
+    const tcName = TCS.find(([v]) => v === tc)?.[1]?.toLowerCase() || '';
+    countEl.textContent = shown.length
+      ? `${shown.length} ${onlyReviewed ? 'reviewed ' : tc ? `${tcName} ` : ''}${shown.length === 1 ? 'game' : 'games'}`
+      : '';
+    if (!shown.length) {
+      const user = input.value.trim();
+      const empty = el('div', { class: 'empty-list' },
+        el('p', { class: 'muted' }, tc ? `No recent ${tcName} games found for ${user}.` : `No games found for ${user}.`),
+        tc ? el('button', {
+          class: 'btn soft small', type: 'button',
+          onclick: () => { tc = ''; store.set('tc', ''); drawChips(); load(false); },
+        }, 'Show all time controls') : null);
+      list.replaceChildren(empty);
+      return;
+    }
+    list.replaceChildren(...shown.map(gameRow));
+  }
+
+  async function load(autoFallback = false) {
+    if (source === 'pgn') {
+      syncLayout();
+      loadSavedPgns();
+      return;
+    }
+    const user = input.value.trim();
+    setUser(source, user);
+    updateClear();
+    notice.hidden = true;
+    onlyReviewed = false;
+    syncLayout();
+
+    if (!user) {
+      loadedGames = [];
+      countEl.textContent = '';
+      list.replaceChildren();
+      return;
+    }
+
+    const seq = ++loadSeq;
+    countEl.textContent = '';
+    list.replaceChildren(...[1, 2, 3, 4].map(() => el('div', { class: 'game-row skeleton' })));
+    try {
+      let games = await api(`/api/games?user=${encodeURIComponent(user)}&time_class=${tc}&source=${encodeURIComponent(source)}`);
+      if (!alive || seq !== loadSeq) return;
+      // If a user searches a handle and has no games in the default time control, check All automatically.
+      if (!games.length && autoFallback && tc) {
+        const allGames = await api(`/api/games?user=${encodeURIComponent(user)}&time_class=&source=${encodeURIComponent(source)}`);
+        if (!alive || seq !== loadSeq) return;
+        if (allGames.length) {
+          const prevLabel = TCS.find(([v]) => v === tc)?.[1]?.toLowerCase() || tc;
+          tc = '';
+          store.set('tc', '');
+          games = allGames;
+          notice.textContent = `No recent ${prevLabel} games — showing all time controls.`;
+          notice.hidden = false;
+        }
+      }
+      track(`list.${source === 'lichess' ? 'lichess' : 'chesscom'}.ok`);
+      loadedGames = games;
+      drawChips();
+      renderGameList();
     } catch (e) {
-      if (user) track(`list.${source === 'lichess' ? 'lichess' : 'chesscom'}.fail`);
+      if (!alive || seq !== loadSeq) return;
+      track(`list.${source === 'lichess' ? 'lichess' : 'chesscom'}.fail`);
+      loadedGames = [];
+      countEl.textContent = '';
       list.replaceChildren(el('p', { class: 'error' }, e.message));
     }
   }
 
-  const how = (role, title, text) => el('div', { class: `how ${role}` },
-    el('span', { class: `pill ${role}` }, title), el('p', {}, text));
+  function switchSource(next) {
+    if (next === source) return;
+    source = next;
+    store.set('source', source);
+    notice.hidden = true;
+    onlyReviewed = false;
+    loadedGames = [];
+    if (source !== 'pgn') {
+      input.value = getUser(source);
+      updateClear();
+    }
+    drawChips();
+    syncLayout();
+    if (source === 'pgn') {
+      loadSavedPgns();
+    } else if (input.value.trim()) {
+      load(false);
+    } else {
+      countEl.textContent = '';
+      list.replaceChildren();
+    }
+  }
 
-  drawChips();
-  const form = el('form', { class: 'user-form', onsubmit: e => { e.preventDefault(); load(); } },
-    input, el('button', { class: 'btn primary', type: 'submit' }, 'Load'));
-  // On a phone the three explanations fold away, so the form and the games are on the first screen.
-  const howGrid = el('section', { class: 'how-grid' },
-    how('best', 'Best', 'The strongest move according to Stockfish.'),
-    how('simple', 'Simplest', 'Costs at most about 0.6 pawns compared with the best move, but is easier to play well at your level.'),
-    how('tricky', 'Trickiest', 'Costs at most about 1 pawn compared with the best move, but gives your opponent more chances to go wrong.'));
-  const howBlock = matchMedia('(max-width: 760px)').matches
-    ? el('details', { class: 'card how-details' }, el('summary', {}, 'What are the three moves?'), howGrid)
-    : howGrid;
+  // Hero (full welcome view) + compact header (when user games are loaded)
+  const keyItem = (role, name, desc) => el('div', { class: `key-item k-${role}` },
+    jIcon(role, 'sm'),
+    el('span', {}, el('b', {}, name), ' — ', desc));
+
+  const hero = el('section', { class: 'hero' },
+    el('span', { class: 'eyebrow' }, BROWSER ? 'Stockfish + Maia-3 · Runs in your browser' : 'Stockfish + Maia-3'),
+    el('h1', {}, 'Chess reviews for real humans, not Grandmasters'),
+    el('p', { class: 'hero-lead muted' },
+      'Stockfish assumes your opponent will find every computer refutation. HumanChess weighs both players\' real ratings to show three paths at every key moment:'),
+    el('div', { class: 'three-key' },
+      keyItem('best', 'Best', 'Stockfish\'s strongest move.'),
+      keyItem('simple', 'Simplest', 'Within ~0.6 pawns of best, easiest to play well at your level.'),
+      keyItem('tricky', 'Trickiest', 'Within ~1 pawn of best, hardest for your opponent to answer.')));
+
+  const demoWidget = demos.length ? buildDemoShowcase(demos, {
+    setCg: cg => { demoCg = cg; },
+    setTimer: t => { clearInterval(demoTimer); demoTimer = t; },
+    setResize: fn => { onDemoResize = fn; window.addEventListener('resize', fn); },
+    onEngage: trackDemoOnce,
+  }) : null;
+  const demoSection = demoWidget?.el || null;
+
+  const compactHead = el('div', { class: 'home-compact-head' },
+    el('div', {},
+      el('h1', {}, 'Your games'),
+      BROWSER ? el('span', { class: 'muted small' }, '🔒 Analysis runs on your device · never leaves your browser') : null),
+    demoSection ? el('button', {
+      class: 'btn soft small', type: 'button',
+      onclick: () => demoSection.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    }, 'See demo examples ↓') : null);
+
+  const gamesCard = el('section', { class: 'card games-card' },
+    el('div', { class: 'loader-head' },
+      el('h2', {}, 'Review your own game'),
+      BROWSER ? el('span', { class: 'privacy-pill' }, '🔒 Stays on your device') : null),
+    SOURCES.length > 1 ? sourceTabs : null,
+    accountPane,
+    BROWSER ? pgnPane : null);
+
+  const topBand = el('div', { class: 'home-top' }, hero, gamesCard);
+
+  shell.append(compactHead, topBand, demoSection);
   app.classList.add('home');
-  app.replaceChildren(
-    el('section', { class: 'hero' },
-      el('h1', {}, 'Your games, explained calmly'),
-      el('p', { class: 'muted' }, 'Mistakes and practical choices, reviewed together: at every key moment you get three options.'),
-      BROWSER ? el('p', { class: 'muted small privacy-note' }, '🔒 The analysis runs on your device: your games never leave it.') : null),
-    howBlock,
-    el('section', { class: 'card games-card' }, BROWSER ? sources : null, form, chips, list),
-    BROWSER ? pgnPanel() : null,
-  );
-  load();
+  app.replaceChildren(shell);
+  demoWidget?.mount();
+
+  // Initialize input & state
+  if (source !== 'pgn') {
+    input.value = getUser(source);
+    updateClear();
+  }
+  drawChips();
+  syncLayout();
+  if (source === 'pgn') loadSavedPgns();
+  else if (input.value.trim()) load(false);
 }
 
-// A game from anywhere else: paste its PGN and say which side is you.
-function pgnPanel() {
-  const text = el('textarea', { class: 'input pgn', rows: '6', placeholder: 'Paste the PGN here: 1. e4 e5 2. Nf3 Nc6 …', 'aria-label': 'PGN' });
-  const side = el('select', { class: 'input', 'aria-label': 'Your side' },
-    el('option', { value: 'white' }, 'I played White'), el('option', { value: 'black' }, 'I played Black'));
-  const error = el('p', { class: 'error small', hidden: true });
-  const go = async e => {
-    e.preventDefault();
-    error.hidden = true;
-    try {
-      const { id } = await post('/api/pgn', { pgn: text.value, user_color: side.value });
-      track('pgn.ok');
-      location.hash = `#/game/${id}`;
-    } catch (err) {
-      track('pgn.fail');
-      error.textContent = err.message;
-      error.hidden = false;
-    }
+// Standalone interactive demo showcase: four curated club-level positions proving why
+// Stockfish alone misses practical human advice. Never mixed into the user's game list.
+function buildDemoShowcase(demos, hooks) {
+  let idx = 0;
+  let sel = 0;
+  let playback = null; // { label, moves: [{uci, san, fen}], step }
+  let cg = null;
+
+  const tabs = el('div', { class: 'demo-tabs', role: 'tablist', 'aria-label': 'Demo situations' });
+  const metaBar = el('div', { class: 'demo-meta' });
+  const boardHost = el('div', { class: 'cg-host' });
+  const boardBox = el('div', { class: 'demo-board' }, boardHost);
+  const playbackBar = el('div', { class: 'demo-playback', hidden: true });
+  const legendEl = el('div', { class: 'legend demo-legend' });
+  const exploreLink = el('a', { class: 'btn soft small demo-explore-btn', href: `#/demo/${demos[0].id}` }, 'Explore on full board →');
+  const takeawayBox = el('div', { class: 'demo-takeaway' });
+  const optionsBox = el('div', { class: 'demo-options' });
+  const stageFoot = el('div', { class: 'demo-stage-foot muted tiny' });
+
+  const defaultSelFor = d => {
+    const groups = adviceGroups(d.advice);
+    const i = groups.findIndex(g => g.roles.includes(d.default_role));
+    return i >= 0 ? i : 0;
   };
-  return el('details', { class: 'card pgn-card' },
-    el('summary', {}, 'Have the game as a PGN? Paste it'),
-    el('form', { onsubmit: go }, text, el('div', { class: 'pgn-row' }, side, el('button', { class: 'btn primary', type: 'submit' }, 'Review this game')), error));
+
+  function stopPlayback() {
+    hooks.setTimer(null);
+    playback = null;
+  }
+
+  function sizeDemoBoard() {
+    if (!cg) return;
+    const stage = boardBox.closest('.demo-stage');
+    const stagePad = stage ? parseFloat(getComputedStyle(stage).paddingLeft) * 2 : 28;
+    const colWidth = innerWidth <= 940
+      ? Math.min((stage?.clientWidth || innerWidth) - stagePad, innerWidth - 52)
+      : 376;
+    const target = Math.min(colWidth - 12, innerWidth <= 940 ? 352 : 368);
+    const dpr = devicePixelRatio || 1;
+    const px = Math.floor((Math.max(220, target) * dpr) / 8) * 8 / dpr;
+    boardBox.style.width = `${px}px`;
+    boardBox.style.height = `${px}px`;
+    cg.redrawAll();
+  }
+
+  function startPlayback(ucis, label) {
+    hooks.onEngage();
+    stopPlayback();
+    const d = demos[idx];
+    const chess = new Chess(d.fen);
+    const moves = [];
+    for (const u of ucis) {
+      try {
+        const mv = chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+        moves.push({ uci: u, san: mv.san, fen: chess.fen() });
+      } catch { break; }
+    }
+    if (!moves.length) return;
+    playback = { label, moves, step: 0 };
+    if (innerWidth <= 940) boardBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    renderBoard();
+    renderPlayback();
+    const timer = setInterval(() => {
+      if (!playback || playback.step >= playback.moves.length) {
+        hooks.setTimer(null);
+        return;
+      }
+      playback.step += 1;
+      tock(playback.moves[playback.step - 1]?.san);
+      renderBoard();
+      renderPlayback();
+    }, 820);
+    hooks.setTimer(timer);
+  }
+
+  function renderBoard() {
+    const d = demos[idx];
+    const groups = adviceGroups(d.advice);
+    const prevPly = d.ply > 0 ? d.plies[d.ply - 1] : null;
+    let fen = d.fen;
+    let last = prevPly ? [prevPly.uci.slice(0, 2), prevPly.uci.slice(2, 4)] : undefined;
+    let shapes = [];
+    let used = new Set();
+
+    if (playback && playback.step > 0) {
+      const m = playback.moves[playback.step - 1];
+      fen = m.fen;
+      last = [m.uci.slice(0, 2), m.uci.slice(2, 4)];
+    } else {
+      ({ shapes, used } = boardShapes(groups, sel, null, null));
+    }
+
+    const chess = new Chess(fen);
+    const turn = turnOf(fen);
+    if (!cg) {
+      cg = Chessground(boardHost, {
+        fen,
+        orientation: d.side,
+        viewOnly: true,
+        coordinates: true,
+        animation: { enabled: true, duration: 200 },
+        highlight: { lastMove: true, check: true },
+        drawable: { enabled: false, visible: true, brushes: BOARD_BRUSHES },
+      });
+      hooks.setCg(cg);
+      requestAnimationFrame(sizeDemoBoard);
+    }
+    cg.set({
+      fen,
+      orientation: d.side,
+      lastMove: last,
+      check: chess.inCheck() ? turn : false,
+    });
+    cg.setAutoShapes(shapes);
+    legendEl.replaceChildren(...(used.size ? legendItems(used) : [el('span', { class: 'muted' }, 'Playing line preview')]));
+  }
+
+  function renderPlayback() {
+    if (!playback) {
+      playbackBar.hidden = true;
+      playbackBar.replaceChildren();
+      return;
+    }
+    playbackBar.hidden = false;
+    const pb = playback;
+    const stepBtn = (label, title, delta, off) => el('button', {
+      class: 'icon-btn tiny', type: 'button', title, 'aria-label': title, disabled: off,
+      onclick: () => {
+        hooks.setTimer(null);
+        pb.step = Math.max(0, Math.min(pb.moves.length, pb.step + delta));
+        if (delta > 0 && pb.step > 0) tock(pb.moves[pb.step - 1].san);
+        renderBoard();
+        renderPlayback();
+      },
+    }, label);
+    playbackBar.replaceChildren(
+      el('div', { class: 'var-head' },
+        el('b', { class: 'small' }, pb.label),
+        el('div', { class: 'demo-pb-ctrls' },
+          stepBtn('◀', 'Previous move', -1, pb.step <= 0),
+          stepBtn('▶', 'Next move', 1, pb.step >= pb.moves.length),
+          el('button', { class: 'btn small', type: 'button', onclick: () => { stopPlayback(); renderBoard(); renderPlayback(); } }, '↩ Reset'))),
+      el('div', { class: 'var-moves' }, ...pb.moves.map((m, i) => el('button', {
+        class: 'var-move' + (i === pb.step - 1 ? ' active' : ''), type: 'button',
+        onclick: () => { hooks.setTimer(null); pb.step = i + 1; tock(m.san); renderBoard(); renderPlayback(); },
+      }, m.san))),
+    );
+  }
+
+  function renderOptions() {
+    const d = demos[idx];
+    const groups = adviceGroups(d.advice);
+    const n = d.advice.narration || {};
+    const rows = groups.map(({ c, roles }, i) => {
+      const open = i === sel;
+      const [primary, ...others] = roles;
+      const head = el('button', {
+        class: 'opt-head', type: 'button', 'aria-expanded': String(open),
+        onclick: () => {
+          hooks.onEngage();
+          stopPlayback();
+          sel = i;
+          renderBoard();
+          renderPlayback();
+          renderOptions();
+        },
+      },
+      el('span', { class: 'opt-icons' }, ...roles.map(r => jIcon(r))),
+      el('span', { class: 'opt-roles' }, roles.map(r => ROLES[r].label).join(' · ')),
+      el('span', { class: 'opt-move' }, el('b', { class: 'mv' }, c.san)),
+      el('span', { class: 'opt-eval' }, c.eval));
+      if (!open) return el('div', { class: `opt ${primary}` }, head);
+      const traps = roles.includes('tricky') ? c.traps : null;
+      return el('div', { class: `opt ${primary} open` }, head,
+        el('div', { class: 'opt-body' },
+          n[primary] ? el('p', {}, ...richText(n[primary])) : null,
+          ...others.map(r => (n[r] ? el('p', { class: 'secondary' }, ...richText(n[r])) : null)),
+          el('div', { class: 'facts' },
+            fact('Stockfish eval', c.eval, 'Objective engine evaluation'),
+            fact('At your level', c.at_your_level, 'Expected score if you keep playing at your level'),
+            fact('Vs a human', c.vs_human, 'Expected score against a real opponent of their level'),
+            c.opponent_error_prob > 0
+              ? fact('Opponent errs', pct(c.opponent_error_prob), 'Chance that the opponent replies with a mistake')
+              : fact('Found by', pct(c.naturalness), 'How many players at your level choose this move')),
+          el('div', { class: 'opt-actions' },
+            el('button', { class: 'link', type: 'button', onclick: () => startPlayback(c.line.uci, `${ROLES[primary].label}: ${c.move}`) }, '▶ Watch the line'),
+            traps?.[0]?.punishment_uci
+              ? el('button', { class: 'link', type: 'button', onclick: () => startPlayback([c.uci, traps[0].reply_uci, traps[0].punishment_uci], `Trap: ${c.move}`) }, '⚑ Watch the trap')
+              : null)));
+    });
+    optionsBox.replaceChildren(
+      el('div', { class: 'options-label' },
+        el('span', {}, 'Compare the human & engine options'),
+        el('span', { class: 'muted' }, 'engine eval')),
+      el('div', { class: 'options' }, ...rows),
+    );
+  }
+
+  function renderSituation() {
+    const d = demos[idx];
+    tabs.replaceChildren(...demos.map((item, i) =>
+      el('button', {
+        class: 'demo-tab' + (i === idx ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': String(i === idx),
+        onclick: () => {
+          if (i === idx) return;
+          hooks.onEngage();
+          stopPlayback();
+          idx = i;
+          sel = defaultSelFor(demos[idx]);
+          renderSituation();
+        },
+      },
+      el('span', { class: 'demo-tab-meta' },
+        el('span', { class: 'demo-num' }, `${i + 1}`),
+        el('span', { class: 'demo-tag' }, item.tag)),
+      el('span', { class: 'demo-tab-title' }, item.short_title),
+      el('span', { class: 'demo-tab-stat' }, item.stat))));
+
+    metaBar.replaceChildren(
+      el('span', { class: 'demo-side' },
+        el('span', { class: `piece-dot ${d.side}` }),
+        el('b', {}, `${SIDES[d.side]} to move`)),
+      el('span', { class: 'muted small' }, d.opening),
+      el('span', { class: 'tag' }, d.elo_label));
+
+    takeawayBox.replaceChildren(
+      el('h3', {}, d.title),
+      el('p', {}, ...richText(d.takeaway)));
+
+    exploreLink.href = `#/demo/${d.id}`;
+    stageFoot.replaceChildren(
+      el('span', {}, 'Verified with Stockfish + Maia-3 · '),
+      el('a', { class: 'link tiny', href: `#/demo/${d.id}` }, 'Move pieces & test your own ideas →'));
+
+    renderBoard();
+    renderPlayback();
+    renderOptions();
+  }
+
+  sel = defaultSelFor(demos[0]);
+  const section = el('section', { class: 'demo-section', 'aria-label': 'Interactive examples' },
+    el('div', { class: 'section-head' },
+      el('span', { class: 'kicker' }, 'Interactive demo · 4 real positions · No wait'),
+      el('h2', {}, 'Where Stockfish misses the human move'),
+      el('p', { class: 'muted' }, 'Pick a club-level position, click any move to light up its arrow, and watch how real opponents respond.')),
+    tabs,
+    el('div', { class: 'card demo-stage' },
+      el('div', { class: 'demo-board-col' },
+        metaBar,
+        boardBox,
+        playbackBar,
+        el('div', { class: 'demo-board-foot' }, legendEl, exploreLink)),
+      el('div', { class: 'demo-detail-col' },
+        takeawayBox,
+        optionsBox,
+        stageFoot)));
+
+  hooks.setResize(sizeDemoBoard);
+  return { el: section, mount: () => { renderSituation(); requestAnimationFrame(sizeDemoBoard); } };
 }
 
 function gameRow(g) {
   const result = { win: ['W', 'Win'], loss: ['L', 'Loss'], draw: ['=', 'Draw'] }[g.result];
   const r = g.review;
   const side = r
-    ? [el('span', { class: 'tag ok' }, `accuracy ${r.accuracy?.toFixed(1) ?? '–'}`),
-      el('span', { class: 'muted small' },
-        [r.mistakes ? `${KINDS.mistake.icon} ${r.mistakes}` : null, r.choices ? `${KINDS.choice.icon} ${r.choices}` : null].filter(Boolean).join('  ') || 'no critical moments')]
-    : [el('span', { class: 'tag' }, 'not reviewed'), el('span', { class: 'muted small' }, `you ${g.user_rating}`)];
-  return el('a', { class: `game-row r-${g.result}${g.demo ? ' demo' : ''}`, href: `#/game/${g.id}` },
+    ? [
+      el('span', { class: 'tag ok' }, `accuracy ${r.accuracy?.toFixed(1) ?? '–'}`),
+      el('span', { class: 'game-moments small' },
+        r.mistakes ? el('span', { class: 'gm-mistake', title: 'Mistakes to review' }, `${KINDS.mistake.icon} ${r.mistakes} ${r.mistakes === 1 ? 'mistake' : 'mistakes'}`) : null,
+        r.choices ? el('span', { class: 'gm-choice', title: 'Practical choices' }, `${KINDS.choice.icon} ${r.choices} ${r.choices === 1 ? 'choice' : 'choices'}`) : null,
+        !r.mistakes && !r.choices ? el('span', { class: 'muted' }, 'clean game') : null),
+    ]
+    : [
+      el('span', { class: 'tag action' }, 'Review →'),
+      g.user_rating ? el('span', { class: 'muted small' }, `you ${g.user_rating}`) : null,
+    ];
+  return el('a', { class: `game-row r-${g.result}`, href: `#/game/${g.id}` },
     el('span', { class: 'result-badge', title: result[1] }, result[0]),
     el('span', { class: 'game-main' },
-      g.demo && g.title ? el('span', { class: 'demo-title' }, el('span', { class: 'tag demo' }, 'demo'), g.title) : null,
       el('span', { class: 'game-title' },
         el('span', { class: `piece-dot ${g.user_color}`, title: g.user_color === 'white' ? 'you had White' : 'you had Black' }),
-        'vs ', el('b', {}, g.opponent), el('span', { class: 'muted' }, ` (${g.opponent_rating})`)),
+        'vs ', el('b', {}, g.opponent), g.opponent_rating ? el('span', { class: 'muted' }, ` (${g.opponent_rating})`) : null),
       el('span', { class: 'game-sub muted' }, [g.opening, tcLabel(g.time_control), whenLabel(g.end_time)].filter(Boolean).join(' · '))),
     el('span', { class: 'game-side' }, ...side),
   );
@@ -453,12 +1021,68 @@ function dests(fen) {
   return map;
 }
 
+// ---------------------------------------------------------------- demo explorer
+
+async function renderDemo(id) {
+  const app = $('#app');
+  const demos = await loadDemos();
+  if (!demos.length) {
+    app.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'error' }, 'Demo examples are unavailable.'), el('a', { class: 'btn', href: '#/' }, '← Back to home')));
+    return;
+  }
+  const demoIdx = Math.max(0, demos.findIndex(d => d.id === id));
+  const demo = demos[demoIdx];
+  Object.assign(S, {
+    id: demo.id, isDemo: true, demo, demos, demoIdx,
+    user: 'You', review: null, cur: demo.ply, variation: null, analyses: new Map(),
+    job: null, posJob: null, narrJob: null, hint: null, sel: null, autoplay: null, alive: true, cg: null, sub: 0,
+  });
+  cleanup = () => {
+    S.alive = false;
+    clearInterval(S.autoplay);
+    S.cg?.destroy();
+    S.cg = null;
+  };
+  track('open.demo');
+  S.meta = {
+    id: demo.id,
+    demo: true,
+    title: demo.title,
+    opening: demo.opening,
+    user_color: demo.side,
+    username: 'You',
+    user_rating: demo.user_elo,
+    opponent: 'Club opponent',
+    opponent_rating: demo.opp_elo,
+    user_maia_elo: demo.user_elo,
+    opp_maia_elo: demo.opp_elo,
+    source: 'demo',
+    url: null,
+  };
+  S.src = 'demo';
+  S.startFen = demo.start_fen;
+  S.plies = demo.plies;
+  S.orientation = demo.side;
+  S.review = {
+    game: { user_color: demo.side, opening: demo.opening },
+    accuracy: {},
+    plies: demo.plies,
+    critical: { [String(demo.ply)]: demo.advice },
+  };
+  buildLayout(app);
+  S.tab = 'coach';
+  updateTabs();
+  update();
+}
+
 // ---------------------------------------------------------------- review view
 
 async function renderReview(id, startPly = 0) {
   const app = $('#app');
   Object.assign(S, {
-    id, user: store.get('user', ''), review: null, cur: 0, variation: null, analyses: new Map(),
+    id, isDemo: false, demo: null, demos: null, demoIdx: 0,
+    user: store.get(`user.${store.get('source', 'chess.com')}`, '') || store.get('user', ''),
+    review: null, cur: 0, variation: null, analyses: new Map(),
     job: null, posJob: null, narrJob: null, hint: null, sel: null, autoplay: null, alive: true, cg: null, sub: 0,
   });
   cleanup = () => {
@@ -616,18 +1240,22 @@ function buildLayout(app) {
       btn('▶', 'Forward (→)', () => step(1)),
       btn('⏭', 'Last move (End)', () => go(S.plies.length), 'icon-btn hide-compact')),
     el('div', { class: 'ctrl-group' },
-      btn('◀ Moment', 'Previous key moment (P)', () => jumpMoment(-1), 'icon-btn wide'),
-      btn('Moment ▶', 'Next key moment (N)', () => jumpMoment(1), 'icon-btn wide')),
+      btn(S.isDemo ? '◀ Example' : '◀ Moment', S.isDemo ? 'Previous example (P)' : 'Previous key moment (P)', () => jumpMoment(-1), 'icon-btn wide'),
+      btn(S.isDemo ? 'Example ▶' : 'Moment ▶', S.isDemo ? 'Next example (N)' : 'Next key moment (N)', () => jumpMoment(1), 'icon-btn wide')),
     el('div', { class: 'ctrl-group' },
       btn('⇅', 'Flip the board (F)', flip),
       btn('☰', 'Move list', () => setTab(S.tab === 'moves' ? 'coach' : 'moves'), 'icon-btn compact-only'),
       d.sound));
 
-  const opening = [S.meta.opening, tcLabel(S.meta.time_control), whenLabel(S.meta.end_time)].filter(Boolean).join(' · ');
+  const opening = S.isDemo
+    ? `${S.demo.opening} · ${S.demo.elo_label}`
+    : [S.meta.opening, tcLabel(S.meta.time_control), whenLabel(S.meta.end_time)].filter(Boolean).join(' · ');
+  const backText = S.isDemo ? '← home' : '← games';
+  const extLabel = S.meta.source === 'lichess' ? 'on Lichess ↗' : 'on Chess.com ↗';
   app.replaceChildren(
-    el('div', { class: 'review' },
+    el('div', { class: 'review' + (S.isDemo ? ' demo-review' : '') },
       el('section', { class: 'board-col' },
-        el('a', { class: 'back back-compact compact-only', href: '#/' }, '← games'),
+        el('a', { class: 'back back-compact compact-only', href: '#/' }, backText),
         d.top,
         el('div', { class: 'board-wrap' }, d.evalbar,
           el('div', { class: 'board-frame' }, el('div', { class: 'board' }, d.cg), d.badges)),
@@ -637,11 +1265,14 @@ function buildLayout(app) {
       el('section', { class: 'side-col card' },
         el('div', { class: 'side-head' },
           el('div', { class: 'side-top' },
-            el('a', { class: 'back', href: '#/' }, '← games'),
-            S.meta.url ? el('a', { class: 'back', href: S.meta.url, target: '_blank', rel: 'noopener' }, 'on Chess.com ↗') : null),
+            el('a', { class: 'back', href: '#/' }, backText),
+            S.isDemo
+              ? el('span', { class: 'tag demo' }, `Demo ${S.demoIdx + 1} of ${S.demos.length}`)
+              : S.meta.url ? el('a', { class: 'back', href: S.meta.url, target: '_blank', rel: 'noopener' }, extLabel) : null),
           el('div', { class: 'side-title' },
-            S.meta.demo ? el('span', { class: 'demo-title' }, el('span', { class: 'tag demo' }, 'demo'), S.meta.title || '') : null,
-            el('b', {}, `${S.user} vs ${S.meta.opponent}`),
+            S.isDemo
+              ? el('b', {}, S.demo.title)
+              : el('b', {}, `${S.user} vs ${S.meta.opponent}`),
             el('span', { class: 'muted small' }, opening)),
           d.summary,
           d.graph),
@@ -649,7 +1280,6 @@ function buildLayout(app) {
         d.panesBox)),
   );
 
-  const faded = (key, color) => ({ key, color, opacity: 0.32, lineWidth: 8 });
   S.cg = Chessground(d.cg, {
     orientation: S.orientation,
     coordinates: true,
@@ -657,20 +1287,7 @@ function buildLayout(app) {
     highlight: { lastMove: true, check: true },
     movable: { free: false, showDests: true, events: { after: onBoardMove } },
     premovable: { enabled: false },
-    drawable: {
-      enabled: true,
-      visible: true,
-      brushes: {
-        best: { key: 'best', color: '#4f8a4a', opacity: 0.9, lineWidth: 12 },
-        simple: { key: 'simple', color: '#3f7cac', opacity: 0.9, lineWidth: 12 },
-        tricky: { key: 'tricky', color: '#d98a2b', opacity: 0.9, lineWidth: 12 },
-        bestFaded: faded('bestFaded', '#4f8a4a'),
-        simpleFaded: faded('simpleFaded', '#3f7cac'),
-        trickyFaded: faded('trickyFaded', '#d98a2b'),
-        played: { key: 'played', color: '#b9473f', opacity: 0.5, lineWidth: 8 },
-        hint: { key: 'hint', color: '#4f8a4a', opacity: 0.6, lineWidth: 9 },
-      },
-    },
+    drawable: { enabled: true, visible: true, brushes: BOARD_BRUSHES },
   });
   const onResize = () => {
     const was = isCompact();
@@ -781,6 +1398,12 @@ function step(delta) {
 }
 
 function jumpMoment(dir) {
+  if (S.isDemo) {
+    const next = S.demoIdx + dir;
+    if (next < 0 || next >= S.demos.length) return;
+    location.hash = `#/demo/${S.demos[next].id}`;
+    return;
+  }
   const list = moments().map(p => p.ply);
   if (!list.length) return;
   const here = S.variation ? S.variation.base : S.cur;
@@ -871,40 +1494,30 @@ function update() {
 }
 
 function drawShapes() {
-  const out = [];
-  const used = new Set();
   const advice = currentAdvice();
+  let shapes = [];
+  let used = new Set();
   if (advice) {
     const groups = adviceGroups(advice);
     const sel = S.sel ?? defaultSel(groups, advice);
-    const playedUci = advice.critical ? advice.facts.played?.uci : null;
-    // The arrow of the selected card is the strong one ("your move" lights it if it is an option too).
-    const selected = sel === -1 ? playedUci : groups[sel]?.c.uci;
-    const lit = groups.findIndex(g => g.c.uci === selected);
-    groups.forEach((g, i) => {
-      const role = g.roles[0];
-      out.push({ orig: g.c.uci.slice(0, 2), dest: g.c.uci.slice(2, 4), brush: i === lit ? ROLES[role].brush : `${ROLES[role].brush}Faded` });
-      g.roles.forEach(r => used.add(r));
-    });
-    const played = advice.critical ? advice.facts.played?.uci : null;
-    if (played && !groups.some(g => g.c.uci === played)) {
-      out.push({ orig: played.slice(0, 2), dest: played.slice(2, 4), brush: 'played' });
-      used.add('played');
-    }
-  }
-  if (S.hint) {
-    out.push({ orig: S.hint.slice(0, 2), dest: S.hint.slice(2, 4), brush: 'hint' });
+    const playedUci = !S.isDemo && advice.critical ? advice.facts.played?.uci : null;
+    ({ shapes, used } = boardShapes(groups, sel, playedUci, S.hint));
+  } else if (S.hint) {
+    shapes = [{ orig: S.hint.slice(0, 2), dest: S.hint.slice(2, 4), brush: 'hint' }];
     used.add('best');
   }
-  S.cg.setAutoShapes(out);
-  const labels = { best: 'Best', simple: 'Simplest', tricky: 'Trickiest', played: 'Your move' };
-  S.dom.legend.replaceChildren(...[...used].map(r => el('span', {}, el('i', { class: `sw ${r}` }), labels[r])));
+  S.cg.setAutoShapes(shapes);
+  S.dom.legend.replaceChildren(...legendItems(used));
 }
 
 // The class of the move that led to the position, on its destination square, as on
 // chess.com. Variations carry no classes, so they show none.
 function updateMoveBadge() {
   const i = S.variation ? 0 : S.cur;
+  if (S.isDemo && i === S.demo.ply) {
+    S.dom.badges.replaceChildren();
+    return;
+  }
   const p = S.review && i > 0 ? S.plies[i - 1] : null;
   if (!p || !JUDGEMENTS[p.judgement]) {
     S.dom.badges.replaceChildren();
@@ -992,7 +1605,7 @@ function updateMoveList() {
 
 function buildGraph() {
   const n = S.plies.length;
-  if (!S.review || !n) return;
+  if (!S.review || !n || S.isDemo) return;
   const W = 600, H = 80;
   const y = p => H - (p.white_win / 100) * H;
   const pts = [[0, H / 2], ...S.plies.map((p, i) => [((i + 1) / n) * W, y(p)])];
@@ -1029,7 +1642,7 @@ function updateGraph() {
 
 function updateSummary() {
   const r = S.review;
-  if (!r) { S.dom.summary.replaceChildren(); return; }
+  if (!r || S.isDemo) { S.dom.summary.replaceChildren(); return; }
   if (S.dom.summary.childElementCount) return;
   const userColor = r.game.user_color;
   const oppColor = userColor === 'white' ? 'black' : 'white';
@@ -1135,6 +1748,13 @@ function variationBanner() {
 }
 
 function introView() {
+  if (S.isDemo) {
+    return [
+      coachHead(S.demo.short_title, `${S.demo.opening} · ${S.demo.elo_label}`),
+      el('p', {}, ...richText(S.demo.takeaway)),
+      el('button', { class: 'btn primary', onclick: () => go(S.demo.ply, { silent: true }) }, 'Jump to the featured position ▶'),
+    ];
+  }
   const list = moments();
   const nm = list.filter(p => kindOf(p) === 'mistake').length;
   const nc = list.filter(p => kindOf(p) === 'choice').length;
@@ -1175,6 +1795,10 @@ function moveInfo() {
   const p = S.plies[i - 1];
   const mine = p.color === S.meta.user_color;
   const out = [verdict(p, mine ? 'your move' : `${S.meta.opponent}'s move`, forUser(p.white_eval))];
+  if (S.isDemo) {
+    out.push(el('button', { class: 'btn soft', onclick: () => { setTab('coach'); go(S.demo.ply, { silent: true }); } }, '↩ Back to the featured position'));
+    return out;
+  }
   if (p.uci !== p.best_uci && ['inaccuracy', 'mistake', 'blunder'].includes(p.judgement)) {
     out.push(el('p', {}, 'Better was ', el('span', { class: 'mv' }, p.best_san), '. ',
       el('button', { class: 'link', onclick: () => { go(i - 1, { silent: true }); S.hint = p.best_uci; drawShapes(); } }, 'Show me')));
@@ -1231,12 +1855,28 @@ function criticalView(advice) {
   const f = advice.facts;
   const n = advice.narration || {};
   const kind = advice.kind || 'mistake';
-  const p = S.plies[S.cur];
-  const list = moments();
-  const idx = list.findIndex(m => m.ply === S.cur);
   const navBtn = (label, title, dir, off) => el('button', {
     class: 'icon-btn tiny', title, 'aria-label': title, disabled: off, onclick: () => jumpMoment(dir),
   }, label);
+  if (S.isDemo) {
+    const out = [
+      el('div', { class: 'moment-bar k-choice' },
+        el('span', { class: 'moment-kind' }, `◆ ${S.demo.tag}`),
+        el('span', { class: 'moment-nav' },
+          navBtn('◀', 'Previous example (P)', -1, S.demoIdx <= 0),
+          el('span', { class: 'muted small' }, `${S.demoIdx + 1} of ${S.demos.length}`),
+          navBtn('▶', 'Next example (N)', 1, S.demoIdx >= S.demos.length - 1))),
+    ];
+    if (!isCompact()) out.push(el('p', { class: 'summary-text' }, ...richText(S.demo.takeaway)));
+    out.push(...optionsSection(advice));
+    out.push(el('div', { class: 'footnote muted tiny' },
+      el('span', { class: 'src' }, 'Analysed with Stockfish + Maia-3 · drag pieces to explore'),
+      el('a', { class: 'link tiny', href: '#/' }, ' · review your own game')));
+    return out;
+  }
+  const p = S.plies[S.cur];
+  const list = moments();
+  const idx = list.findIndex(m => m.ply === S.cur);
   const out = [
     el('div', { class: `moment-bar k-${kind}` },
       el('span', { class: 'moment-kind' }, `${KINDS[kind].icon} ${KINDS[kind].label}`),
@@ -1336,15 +1976,19 @@ const isCompact = () => !!document.querySelector('.review.compact');
 
 // For a mistake the compact view opens on "your move" (-1): what went wrong comes first.
 function defaultSel(groups, advice) {
-  if (isCompact() && advice.critical && advice.kind === 'mistake') return -1;
-  return defaultGroup(groups, advice.kind, advice.critical ? advice.facts.played : null);
+  if (S.isDemo && S.demo?.default_role) {
+    const i = groups.findIndex(g => g.roles.includes(S.demo.default_role));
+    if (i >= 0) return i;
+  }
+  if (isCompact() && !S.isDemo && advice.critical && advice.kind === 'mistake') return -1;
+  return defaultGroup(groups, advice.kind, !S.isDemo && advice.critical ? advice.facts.played : null);
 }
 
 function selectGroup(i) {
   const advice = currentAdvice();
   if (!advice) return;
   const count = adviceGroups(advice).length;
-  if (i >= count || i < (isCompact() && advice.critical ? -1 : 0)) return;
+  if (i >= count || i < (isCompact() && !S.isDemo && advice.critical ? -1 : 0)) return;
   S.sel = i;
   S.sub = 0;
   drawShapes();
@@ -1356,11 +2000,11 @@ function selectGroup(i) {
 function optionsSection(advice) {
   const groups = adviceGroups(advice);
   const n = advice.narration || {};
-  const played = advice.critical ? advice.facts.played : null;
-  if (S.sel == null || S.sel >= groups.length || (S.sel < 0 && !(isCompact() && advice.critical))) S.sel = defaultSel(groups, advice);
+  const played = !S.isDemo && advice.critical ? advice.facts.played : null;
+  if (S.sel == null || S.sel >= groups.length || (S.sel < 0 && !(isCompact() && !S.isDemo && advice.critical))) S.sel = defaultSel(groups, advice);
   if (isCompact()) {
     const rows = groups.map((g, i) => optionRow(g, i, n, played?.uci));
-    if (advice.critical) rows.unshift(youRow(advice));
+    if (!S.isDemo && advice.critical) rows.unshift(youRow(advice));
     return [el('div', { class: 'options', style: `--n:${rows.length}` }, ...rows)];
   }
   return [

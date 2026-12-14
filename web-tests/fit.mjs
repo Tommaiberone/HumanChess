@@ -23,9 +23,11 @@ for (const [w, h, label] of SIZES) {
   const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   await page.goto(site.url);
-  await page.waitForSelector('.game-row.demo');
-  await page.locator('.game-row.demo').first().click();
-  await page.waitForSelector('.moment-row');
+  await page.waitForSelector('.demo-stage .options');
+  const homeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  const demoCount = await page.locator('.demo-tab').count();
+  await page.locator('.demo-explore-btn').click();
+  await page.waitForSelector('.review.demo-review .options');
   const measure = name => page.evaluate(name => {
     const panes = document.querySelector('.panes');
     const box = panes.getBoundingClientRect();
@@ -45,18 +47,17 @@ for (const [w, h, label] of SIZES) {
       hidden: body ? body.getBoundingClientRect().top + 46 > box.bottom : false,
     };
   }, name);
-  const rows = [await measure('intro')];
-  const moments = await page.locator('.moment-row').count();
-  for (let m = 0; m < moments; m++) {
-    await page.locator('.moment-row').nth(m).click();
-    await page.waitForSelector('.options');
+  const rows = [];
+  for (let m = 0; m < demoCount; m++) {
+    if (m > 0) {
+      await page.getByRole('button', { name: /Next example/ }).click();
+      await page.waitForSelector('.review.demo-review .options');
+    }
     const heads = await page.locator('.opt-head').count();
     for (let o = 0; o < heads; o++) {
       await page.locator('.opt-head').nth(o).click();
-      rows.push(await measure(`moment ${m + 1} card ${o + 1}`));
+      rows.push(await measure(`demo ${m + 1} card ${o + 1}`));
     }
-    await page.keyboard.press('Home');
-    await page.waitForSelector('.moment-row');
   }
   await page.locator('.icon-btn.compact-only').click();
   rows.push(await measure('moves'));
@@ -70,12 +71,12 @@ for (const [w, h, label] of SIZES) {
   const font = Math.min(...rows.map(r => r.font));
   const side = Math.min(w, h);
   console.log(`${`${w}x${h}`.padEnd(8)} ${label.padEnd(27)} board ${Math.round(s.board)}px (${Math.round((s.board / side) * 100)}% of the short side), ` +
-    `panel ${s.panel}px, smallest text ${font}px, buttons ${s.tap}px, page scroll ${scroll}px, ` +
-    `explanation out of sight in ${hidden.length}/${rows.length - 2} views`);
+    `panel ${s.panel}px, smallest text ${font}px, buttons ${s.tap}px, page scroll ${scroll}px, home horiz overflow ${homeOverflow}px, ` +
+    `explanation out of sight in ${hidden.length}/${rows.length - 1} views`);
   if (process.env.DETAIL && w === +process.env.DETAIL) {
     console.log('   smallest:', rows.find(r => r.font === font).smallest, '| explanation out of sight:', hidden.map(r => r.name).join(', ') || 'none');
   }
-  if (scroll > 0 || font < 12) failed = true;
+  if (scroll > 0 || homeOverflow > 0 || font < 12) failed = true;
   if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/fit-${w}x${h}.png` });
   await ctx.close();
 }

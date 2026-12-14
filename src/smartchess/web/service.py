@@ -96,10 +96,8 @@ class Service:
 
     def list_games(self, username: str, limit: int = 30, time_class: str | None = None) -> list[dict]:
         raw = chesscom_raw_games(username, limit, time_class)
-        demos = [d for d in self.store.read_many(self.store.keys("games/demo"))
-                 if d and (not time_class or d.get("time_class") == time_class)]
         out, unseen = [], []
-        for g in demos + raw:
+        for g in raw:
             summary = chesscom_summary(g, username)
             if summary["id"] not in self._games:
                 unseen.append((summary["id"], g))

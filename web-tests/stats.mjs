@@ -41,7 +41,7 @@ async function visit(url, { dnt = false, steps } = {}) {
   const problems = [];
   page.on('pageerror', e => problems.push(e.message));
   await page.goto(url);
-  await page.waitForSelector('.game-row', { timeout: 15000 });
+  await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
   if (steps) await steps(page);
   await page.evaluate(() => dispatchEvent(new Event('pagehide'))); // the visit ends: the duration is sent
   await page.waitForTimeout(500);
@@ -52,8 +52,8 @@ async function visit(url, { dnt = false, steps } = {}) {
 
 const keys = await visit(base + '?from=chess', {
   steps: async page => {
-    await page.locator('.game-row.demo').first().click();
-    await page.waitForSelector('.moment-row', { timeout: 15000 });
+    await page.locator('.demo-explore-btn').click();
+    await page.waitForSelector('.review.demo-review .options', { timeout: 15000 });
     await page.evaluate(() => { location.hash = '#/about'; });
     await page.waitForSelector('.about');
   },

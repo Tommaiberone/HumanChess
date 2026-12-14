@@ -3,7 +3,6 @@
 // from Chess.com or Lichess, reviews are computed by the worker pool and kept in IndexedDB.
 
 import { AnalysisPool } from './client.js';
-import { markPlayedOptions } from './facts.js';
 import { gameId, gameMoves, gamePlayers, gameSummary, parseGame } from './games.js';
 import { reviewGame } from './review.js';
 import { fetchChesscom, fetchLichess, pgnId, pgnRecord, SourceError } from './sources.js';
@@ -29,37 +28,20 @@ async function keepAwake() {
   }
 }
 
-export function createBackend({ base, demosUrl, llmUrl = '', poolOptions = {} }) {
+export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
   const storage = new Storage();
   const pool = new AnalysisPool({ base, ...poolOptions });
   const jobs = new Map();
-  let demos = null;
   let idleTimer = null;
-
-  async function demoList() {
-    if (!demos) {
-      try {
-        demos = await (await fetch(demosUrl)).json();
-      } catch {
-        demos = [];
-      }
-    }
-    return demos;
-  }
 
   async function rawGame(id) {
     const stored = await storage.get('games', id);
     if (stored) return stored;
-    const demo = (await demoList()).find(d => gameId(d.game) === id);
-    if (demo) return demo.game;
     throw fail('Game not found: reload the list', 404);
   }
 
   async function findReview(id, color) {
-    const stored = await storage.get('reviews', reviewKey(id, color));
-    if (stored) return stored;
-    const demo = (await demoList()).find(d => gameId(d.game) === id);
-    return demo && demo.game.user_color === color ? markPlayedOptions(demo.review) : null;
+    return (await storage.get('reviews', reviewKey(id, color))) ?? null;
   }
 
   // -- jobs -----------------------------------------------------------------
@@ -103,19 +85,20 @@ export function createBackend({ base, demosUrl, llmUrl = '', poolOptions = {} })
   async function listGames({ user, source, timeClass, limit }) {
     const out = [];
     const seen = new Set();
-    const add = async (g, demo = false) => {
+    const add = async g => {
       const summary = gameSummary(g, user || '');
       if (seen.has(summary.id)) return;
       seen.add(summary.id);
       const review = await findReview(summary.id, summary.user_color);
       summary.review = review ? brief(review) : null;
-      summary.demo = demo || summary.demo;
       out.push(summary);
     };
-    for (const d of await demoList()) {
-      if (!timeClass || d.game.time_class === timeClass) await add(d.game, true);
+    if (source === 'pgn') {
+      const saved = (await storage.all('games')).filter(g => g.source === 'pgn');
+      saved.sort((a, b) => (b.saved_at ?? b.end_time ?? 0) - (a.saved_at ?? a.end_time ?? 0));
+      for (const g of saved) await add(g);
+      return out;
     }
-    for (const g of await storage.all('games')) if (g.source === 'pgn') await add(g);
     if (user) {
       const fetch = source === 'lichess' ? fetchLichess : fetchChesscom;
       const games = await fetch(user, limit, timeClass);
@@ -231,7 +214,7 @@ export function createBackend({ base, demosUrl, llmUrl = '', poolOptions = {} })
     }
     const id = await pgnId(text);
     const color = body.user_color === 'black' ? 'black' : 'white';
-    await storage.put('games', id, pgnRecord(text, parsed.headers, id, color));
+    await storage.put('games', id, { ...pgnRecord(text, parsed.headers, id, color), saved_at: Date.now() });
     return { id };
   }
 

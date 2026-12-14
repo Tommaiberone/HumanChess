@@ -43,58 +43,57 @@ if (statsUrl) await page.route(statsUrl + '**', route => route.fulfill({ status:
 
 await page.goto(base);
 try {
-  await page.waitForSelector('.game-row', { timeout: 15000 });
+  await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
 } catch (e) {
   console.log('home did not render. Page text:', (await page.locator('body').innerText()).slice(0, 300));
   console.log('problems:', problems);
   await browser.close();
   process.exit(1);
 }
-console.log('home: rows', await page.locator('.game-row').count(), '| first:', (await page.locator('.game-row').first().innerText()).replace(/\s+/g, ' ').slice(0, 90));
+const tabCount = await page.locator('.demo-tab').count();
+const initialRows = await page.locator('.game-row').count();
+if (tabCount !== 4 || initialRows !== 0) {
+  throw new Error(`Expected 4 demo tabs and 0 user game rows on first visit, got ${tabCount} tabs and ${initialRows} rows`);
+}
+console.log('home: demo situations', tabCount, '| user rows before login:', initialRows);
 await page.screenshot({ path: process.env.SHOT_DIR ? `${process.env.SHOT_DIR}/home.png` : undefined });
+
+// Switch demo situations inline and open the full interactive demo explorer.
+await page.locator('.demo-tab').nth(1).click();
+await page.waitForSelector('.demo-stage .opt.open');
+await page.locator('.demo-explore-btn').click();
+await page.waitForSelector('.review.demo-review .options', { timeout: 15000 });
+console.log('demo explorer shown:', (await page.locator('.side-title b').innerText()).slice(0, 80));
+await page.getByRole('button', { name: /Next example/ }).first().click();
+await page.waitForSelector('.review.demo-review .options', { timeout: 15000 });
+await page.locator('.side-top .back').click();
+await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
 
 // Games come straight from Chess.com and Lichess (CORS), under the page's CSP.
 async function loadList(source, user) {
-  await page.getByRole('button', { name: source, exact: true }).click();
+  await page.getByRole('tab', { name: source, exact: true }).click();
   await page.fill('.user-form input', user);
-  await page.locator('.user-form button').click();
-  await page.waitForFunction(() => document.querySelectorAll('.game-row:not(.skeleton)').length > 1 || document.querySelector('.game-list .error'), null, { timeout: 30000 });
+  await page.locator('.user-form button[type=submit]').click();
+  await page.waitForFunction(() => document.querySelectorAll('.game-row:not(.skeleton)').length > 0 || document.querySelector('.game-list .error, .empty-list'), null, { timeout: 30000 });
+  if (await page.locator('.games-toolbar .chip', { hasText: 'All' }).count()) {
+    await page.locator('.games-toolbar .chip', { hasText: 'All' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.game-row:not(.skeleton)').length > 0 || document.querySelector('.game-list .error'), null, { timeout: 30000 });
+  }
   const err = await page.locator('.game-list .error').count() ? await page.locator('.game-list .error').innerText() : null;
   console.log(`${source} list:`, err ?? `${await page.locator('.game-row').count()} rows`);
 }
-await page.getByRole('button', { name: 'All', exact: true }).click();
 await loadList('Chess.com', process.env.CHESSCOM_USER ?? 'tommasobersani');
 await loadList('Lichess', process.env.LICHESS_USER ?? 'penguingim1');
-await page.fill('.user-form input', '');
-await page.getByRole('button', { name: 'Chess.com', exact: true }).click();
-await page.locator('.user-form button').click();
-await page.waitForTimeout(500);
+await page.locator('.input-clear').click();
+await page.waitForTimeout(300);
 
-// The demo game opens from its stored review, with no analysis.
-await page.waitForSelector('.game-row.demo', { timeout: 15000 });
-await page.locator('.game-row.demo').first().click();
-await page.waitForSelector('.moment-row, .options', { timeout: 15000 });
-console.log('demo review shown:', await page.locator('.moment-row').count(), 'key moments');
-// "Rewrite with AI" goes through the explanation proxy (only when the site has one).
-await page.locator('.moment-row').first().click();
-await page.waitForSelector('.footnote');
-if (await page.locator('.footnote button', { hasText: 'rewrite with AI' }).count()) {
-  await page.locator('.footnote button', { hasText: 'rewrite with AI' }).first().click();
-  await page.waitForFunction(() => /Explanations by/.test(document.querySelector('.footnote')?.innerText ?? ''), null, { timeout: 90000 });
-  console.log('AI explanations:', (await page.locator('.footnote').first().innerText()).replace(/\s+/g, ' ').slice(0, 120));
-} else {
-  console.log('AI explanations: no proxy configured');
-}
-await page.goBack();
-
-// A pasted PGN is analysed in the browser.
+// A pasted PGN is analysed in the browser via the unified Paste PGN tab.
 const raw = JSON.parse(readFileSync(new URL(`../data/games/${gameId}.json`, import.meta.url), 'utf-8'));
 const color = raw.white.username.toLowerCase() === 'tommasobersani' ? 'white' : 'black';
-await page.waitForSelector('.pgn-card summary');
-await page.locator('.pgn-card summary').click();
+await page.getByRole('tab', { name: 'Paste PGN', exact: true }).click();
 await page.fill('textarea.pgn', raw.pgn);
-await page.selectOption('.pgn-card select', color);
-await page.locator('.pgn-card button[type=submit]').click();
+await page.locator('.side-pick .side-opt').nth(color === 'white' ? 0 : 1).click();
+await page.locator('.pgn-form button[type=submit]').click();
 const t0 = Date.now();
 const seen = new Set();
 for (let i = 0; i < 900; i++) {
@@ -107,6 +106,17 @@ for (let i = 0; i < 900; i++) {
   await page.waitForTimeout(1000);
 }
 console.log(`review finished after ${((Date.now() - t0) / 1000).toFixed(0)} s:`, (await page.locator('.coach').innerText()).replace(/\s+/g, ' ').slice(0, 200));
+if (await page.locator('.moment-row').count()) {
+  await page.locator('.moment-row').first().click();
+  await page.waitForSelector('.footnote');
+  if (await page.locator('.footnote button', { hasText: 'rewrite with AI' }).count()) {
+    await page.locator('.footnote button', { hasText: 'rewrite with AI' }).first().click();
+    await page.waitForFunction(() => /Explanations by/.test(document.querySelector('.footnote')?.innerText ?? ''), null, { timeout: 90000 });
+    console.log('AI explanations:', (await page.locator('.footnote').first().innerText()).replace(/\s+/g, ' ').slice(0, 120));
+  } else {
+    console.log('AI explanations: no proxy configured');
+  }
+}
 await page.screenshot({ path: process.env.SHOT_DIR ? `${process.env.SHOT_DIR}/review.png` : undefined });
 console.log('problems:', problems.length ? problems.slice(0, 10) : 'none');
 await browser.close();
