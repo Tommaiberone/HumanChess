@@ -37,11 +37,15 @@ const accuracyOf = loss => Math.min(100, Math.max(0, 103.1668 * Math.exp(-0.0435
  * players: {user: 'white'|'black', userElo, oppElo}
  * Returns the review as the web UI expects it.
  */
-export async function reviewGame({ game, runner, players, progress = () => {}, forcePlies = [], settings = {}, limits = {} }) {
+export async function reviewGame({ game, runner, players, progress = () => {}, forcePlies = [], settings = {}, limits = {}, signal = null, tag = null }) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
   const r = { ...REVIEW_SETTINGS, ...limits };
   const color = players.user;
   const threshold = marginWin(Math.max(s.marginCp, s.trickyMarginCp));
+  const runOpts = signal || tag ? { signal, tag } : undefined;
+  const checkAbort = () => {
+    if (signal?.aborted) throw Object.assign(new Error('Analysis cancelled'), { name: 'AbortError' });
+  };
 
   // Positions of the game, each before its move, with history.
   const positions = [Pos.fromFen(game.startFen)];
@@ -59,10 +63,13 @@ export async function reviewGame({ game, runner, players, progress = () => {}, f
     };
     // The final position only needs its eval, unless the game ended there.
     if (ply === n && pos.isGameOver()) return null;
-    const out = await runner.run('quick', task);
+    checkAbort();
+    const out = await runner.run('quick', task, runOpts);
+    checkAbort();
     progress(`Evaluating every move: ${++done}/${n + 1}`, 0.2 * done / (n + 1));
     return out;
   }));
+  checkAbort();
   const finalCp = quick[n] ? quick[n].lines[0].cp : (positions[n].result().winner !== null ? -MATE_CP : 0);
 
   const plies = [];
@@ -108,12 +115,15 @@ export async function reviewGame({ game, runner, players, progress = () => {}, f
   let analysed = 0;
   progress(`Analysing the key moments: 0/${todo.length}`, 0.2);
   const deep = await Promise.all(todo.map(async ({ info, kind }) => {
+    checkAbort();
     const out = await runner.run('deep', {
       startFen: game.startFen, moves: game.moves.slice(0, info.ply), played: info.uci, kind, players,
-    });
+    }, runOpts);
+    checkAbort();
     progress(`Analysing the key moments: ${++analysed}/${todo.length}`, 0.2 + 0.75 * analysed / todo.length);
     return { info, kind, ...out };
   }));
+  checkAbort();
 
   const kept = []; // mistakes, and practical options the user played
   const choices = [];

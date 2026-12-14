@@ -146,7 +146,13 @@ def _ask(key: str, model: str, messages: list[dict], allowed: set[str]) -> tuple
         return None, f"{model}: rate limited ({wait:.0f}s)", wait
     if resp.status_code != 200:
         return None, f"{model}: HTTP {resp.status_code}", 0.0
-    text = resp.json()["choices"][0]["message"].get("content") or ""
+    try:
+        payload = resp.json()
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        msg = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+        text = (msg.get("content") if isinstance(msg, dict) else None) or ""
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None, f"{model}: malformed API response", 0.0
     try:
         match = re.search(r"\{.*\}", text, re.DOTALL)
         data = json.loads(match.group(0)) if match else None
@@ -174,9 +180,9 @@ def explain(
     falling back to a weaker model.
     """
     key = api_key()
-    user = "FATTI:\n" + json.dumps(compact(facts), ensure_ascii=False)
+    user = "FACTS:\n" + json.dumps(compact(facts), ensure_ascii=False)
     if drafts:
-        user += "\n\nBOZZE:\n" + json.dumps(drafts, ensure_ascii=False)
+        user += "\n\nDRAFTS:\n" + json.dumps(drafts, ensure_ascii=False)
     messages = [
         {"role": "system", "content": SYSTEM.format(elo=facts.get("user_elo", 1500))},
         {"role": "user", "content": user},

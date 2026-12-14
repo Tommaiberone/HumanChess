@@ -54,21 +54,32 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
   function startJob(id, kind, work) {
     const existing = jobs.get(id);
     if (existing && existing.status === 'running') return snapshot(existing);
-    const job = { id, kind, status: 'running', message: 'Preparing the analysis', fraction: 0, result: null, error: null, started: Date.now() };
+    const controller = new AbortController();
+    const job = {
+      id, kind, status: 'running', message: 'Preparing the analysis', fraction: 0,
+      result: null, error: null, started: Date.now(), controller,
+    };
     jobs.set(id, job);
     clearTimeout(idleTimer);
     (async () => {
       const lock = await keepAwake();
       try {
         await pool.start((message, fraction) => { job.message = message; job.fraction = fraction * 0.05; });
+        if (controller.signal.aborted) return;
         job.started = Date.now();
-        job.result = await work(job);
+        job.result = await work(job, controller.signal);
+        if (controller.signal.aborted) return;
         job.status = 'done';
         job.fraction = 1;
         job.message = 'Done';
       } catch (e) {
-        job.status = 'error';
-        job.error = e.message || String(e);
+        if (e?.name === 'AbortError' || controller.signal.aborted) {
+          job.status = 'cancelled';
+          job.message = 'Cancelled';
+        } else {
+          job.status = 'error';
+          job.error = e.message || String(e);
+        }
       } finally {
         lock?.release?.().catch?.(() => {});
         // Free the memory of the engines once nobody has asked for a while.
@@ -76,6 +87,16 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
       }
     })();
     return snapshot(job);
+  }
+
+  function cancelJob(id) {
+    const job = jobs.get(id);
+    if (!job || job.status !== 'running') return { cancelled: false };
+    job.status = 'cancelled';
+    job.message = 'Cancelled';
+    job.controller?.abort();
+    pool.cancel(id);
+    return { cancelled: true };
   }
 
   const progress = job => (message, fraction) => { job.message = message; job.fraction = fraction; };
@@ -93,6 +114,24 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
       summary.review = review ? brief(review) : null;
       out.push(summary);
     };
+    if (source === 'saved') {
+      const allGames = await storage.all('games');
+      const reviewed = [];
+      for (const g of allGames) {
+        const id = gameId(g);
+        for (const color of g.user_color ? [g.user_color] : ['white', 'black']) {
+          const rev = await findReview(id, color);
+          if (!rev) continue;
+          const summary = gameSummary({ ...g, user_color: color }, g[color]?.username ?? '');
+          if (seen.has(summary.id)) continue;
+          seen.add(summary.id);
+          summary.review = brief(rev);
+          reviewed.push({ summary, ts: rev.reviewed_at ?? g.saved_at ?? (g.end_time ? g.end_time * 1000 : 0) });
+        }
+      }
+      reviewed.sort((a, b) => b.ts - a.ts);
+      return reviewed.map(x => x.summary);
+    }
     if (source === 'pgn') {
       const saved = (await storage.all('games')).filter(g => g.source === 'pgn');
       saved.sort((a, b) => (b.saved_at ?? b.end_time ?? 0) - (a.saved_at ?? a.end_time ?? 0));
@@ -124,14 +163,16 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
       jobs.set(job.id, job);
       return snapshot(job);
     }
-    return startJob(`review-${id}`, 'review', async job => {
+    return startJob(`review-${id}`, 'review', async (job, signal) => {
       const parsed = parseGame(raw.pgn);
-      const players = gamePlayers(parsed.headers, color);
+      const players = gamePlayers(parsed.headers, color, raw);
       const result = await reviewGame({
-        game: parsed, runner: pool, players, forcePlies: raw.key_plies ?? [], progress: progress(job),
+        game: parsed, runner: pool, players, forcePlies: raw.key_plies ?? [],
+        progress: progress(job), signal, tag: job.id,
       });
       result.game.id = id;
       result.game.opening = summary.opening;
+      result.reviewed_at = Date.now();
       await storage.put('reviews', reviewKey(id, color), result);
       return result;
     });
@@ -194,12 +235,12 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
 
   async function startPosition(body) {
     const id = `position-${Date.now().toString(36)}`;
-    return startJob(id, 'position', async job => {
+    return startJob(id, 'position', async (job, signal) => {
       job.message = 'Analysing the position';
       job.fraction = 0.3;
       return pool.run('position', {
         startFen: body.start_fen, moves: body.moves, userElo: body.user_elo, oppElo: body.opp_elo,
-      });
+      }, { signal, tag: job.id });
     });
   }
 
@@ -212,9 +253,24 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
     } catch (e) {
       throw fail(e.message, 400);
     }
+    const clampElo = v => {
+      const n = Number(v);
+      return Number.isInteger(n) && n >= 100 && n <= 3500 ? n : null;
+    };
+    const userElo = clampElo(body.user_elo);
+    const oppElo = clampElo(body.opp_elo);
     const id = await pgnId(text);
     const color = body.user_color === 'black' ? 'black' : 'white';
-    await storage.put('games', id, { ...pgnRecord(text, parsed.headers, id, color), saved_at: Date.now() });
+    const rec = { ...pgnRecord(text, parsed.headers, id, color), saved_at: Date.now() };
+    if (userElo) {
+      rec.user_elo = userElo;
+      rec[color].rating = userElo;
+    }
+    if (oppElo) {
+      rec.opp_elo = oppElo;
+      rec[color === 'white' ? 'black' : 'white'].rating = oppElo;
+    }
+    await storage.put('games', id, rec);
     return { id };
   }
 
@@ -243,6 +299,7 @@ export function createBackend({ base, llmUrl = '', poolOptions = {} }) {
       m = p.match(/^\/api\/reviews\/(\w+)\/narrations$/);
       if (m && method === 'POST') return await startNarration(m[1], user);
       m = p.match(/^\/api\/jobs\/([\w-]+)$/);
+      if (m && method === 'DELETE') return cancelJob(m[1]);
       if (m) {
         const job = jobs.get(m[1]);
         if (!job) throw fail('Unknown job', 404);

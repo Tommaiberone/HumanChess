@@ -70,13 +70,13 @@ const headerElo = (headers, color) => {
   return /^\d+$/.test(v ?? '') ? Number(v) : null;
 };
 
-/** Ratings on the Maia scale, from the PGN headers (the user's, then the opponent's). */
-export function gamePlayers(headers, color) {
+/** Ratings on the Maia scale, from explicit overrides or PGN headers (the user's, then the opponent's). */
+export function gamePlayers(headers, color, raw = null) {
   const site = headers.Site ?? '';
-  const raw = headerElo(headers, color);
-  const userElo = raw ? toMaiaElo(raw, site) : DEFAULT_ELO;
-  const rawOpp = headerElo(headers, color === 'white' ? 'black' : 'white');
-  return { user: color, userElo, oppElo: rawOpp ? toMaiaElo(rawOpp, site) : userElo };
+  const rawUser = raw?.user_elo ?? headerElo(headers, color);
+  const userElo = rawUser ? (raw?.user_elo ? rawUser : toMaiaElo(rawUser, site)) : DEFAULT_ELO;
+  const rawOpp = raw?.opp_elo ?? headerElo(headers, color === 'white' ? 'black' : 'white');
+  return { user: color, userElo, oppElo: rawOpp ? (raw?.opp_elo ? rawOpp : toMaiaElo(rawOpp, site)) : userElo };
 }
 
 /** The game's moves for the board, before any analysis exists. */
@@ -92,7 +92,7 @@ export function gameMoves(raw, username) {
     };
   });
   const summary = gameSummary(raw, username);
-  const players = gamePlayers(parsed.headers, summary.user_color);
+  const players = gamePlayers(parsed.headers, summary.user_color, raw);
   summary.user_maia_elo = players.userElo;
   summary.opp_maia_elo = players.oppElo;
   return { summary, start_fen: parsed.startFen, plies };

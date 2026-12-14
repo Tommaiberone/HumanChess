@@ -100,6 +100,30 @@ const pct = p => (p > 0 && p < 0.005 ? '<1%' : `${Math.round(p * 100)}%`);
 const turnOf = fen => (fen.split(' ')[1] === 'w' ? 'white' : 'black');
 const moveLabel = p => `${p.move_number}${p.color === 'white' ? '.' : '...'}${p.san}`;
 
+async function copyText(btn, text, done = 'Copied!') {
+  try {
+    await navigator.clipboard.writeText(text);
+    const prev = btn.textContent;
+    btn.textContent = done;
+    setTimeout(() => { if (btn.textContent === done) btn.textContent = prev; }, 1600);
+  } catch { /* clipboard blocked */ }
+}
+
+// Keyboard left/right navigation for any role="tablist" container.
+function enableTabKeys(container) {
+  container.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const items = [...container.querySelectorAll('[role="tab"]')];
+    const i = items.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = items[(i + (e.key === 'ArrowRight' ? 1 : items.length - 1)) % items.length];
+    next.focus();
+    next.click();
+  });
+}
+
 // SAN tokens inside free text, highlighted as moves (text nodes only: LLM output is never HTML).
 const SAN_RE = /(\d+\.(?:\.\.)?\s?)?(?:[KQRBN][a-h]?[1-8]?x?[a-h][1-8]|[a-h]x[a-h][1-8](?:=[QRBN])?|O-O(?:-O)?|[a-h][1-8](?:=[QRBN])?)[+#]?[!?]*/g;
 function richText(text) {
@@ -289,6 +313,7 @@ function route() {
 const REPO = 'https://github.com/Tommaiberone/HumanChess';
 
 function renderAbout() {
+  document.title = 'About — HumanChess';
   track('about');
   const app = $('#app');
   const section = (title, ...kids) => el('section', { class: 'card about' }, el('h2', {}, title), ...kids);
@@ -308,7 +333,7 @@ function renderAbout() {
         el('b', {}, 'Simplest'), ' is the move, within about 0.6 pawns of the best, that you can keep playing well at your own level. ',
         el('b', {}, 'Trickiest'), ' is the move, within about 1 pawn of the best, that scores best against a real opponent of their level.'),
       el('p', {}, 'Stockfish is the objective judge. Maia-3, a neural network trained on millions of human games, predicts which moves players of a given rating actually play. A search combines the two, and every explanation is written from those numbers.'),
-      el('p', { class: 'muted small' }, 'This is a beta. The rating conversion from Chess.com to the Maia scale is approximate, and results come from a light version of the engines (Stockfish 19 lite, Maia-3 5M) so that they run in your browser.')),
+      el('p', { class: 'muted small' }, 'This is a beta. The rating conversion from Chess.com to the Maia scale is approximate (e.g. Chess.com 1400 ≈ Maia 1700), and results come from a light version of the engines (Stockfish 19 lite, Maia-3 5M) so that they run in your browser.')),
     section('Privacy',
       el('p', {}, 'There is no account, no cookie and nothing stored on your device to recognise you. The analysis runs on your device, in your browser: your games are downloaded from Chess.com or Lichess by your own browser and are never sent to this site or anywhere else.'),
       STATS_URL ? el('p', {}, 'To know whether the site works for people, it counts visits anonymously: a fixed list of totals such as the page opened, the kind of device (phone, tablet or desktop), the browser language, a coarse origin (for example "reddit"), whether a review finished and about how long it took, and the kind of error. Never your name, your games or any text you type. To count a visitor once a day, a code made from your IP address and browser, mixed with the date and a secret, is kept for 48 hours and then deleted; the address itself is not stored, and the code cannot be linked from one day to the next. Nothing is sent if your browser asks not to be tracked (Do Not Track or Global Privacy Control).') : null,
@@ -335,6 +360,7 @@ function pgnHeader(text, name) {
 }
 
 async function renderHome() {
+  document.title = 'HumanChess — Human-aware chess reviews';
   const app = $('#app');
   let alive = true;
   let demoCg = null;
@@ -350,9 +376,10 @@ async function renderHome() {
     demoCg = null;
   };
 
-  const [cfg, demos] = await Promise.all([
+  const [cfg, demos, savedInitial] = await Promise.all([
     api('/api/config').catch(() => ({})),
     loadDemos(),
+    BROWSER ? api('/api/games?source=saved').catch(() => []) : Promise.resolve([]),
   ]);
   if (!alive) return;
 
@@ -362,13 +389,18 @@ async function renderHome() {
     if (src === 'chess.com') store.set('user', val);
   };
 
-  const SOURCES = BROWSER
-    ? [['chess.com', 'Chess.com'], ['lichess', 'Lichess'], ['pgn', 'Paste PGN']]
-    : [['chess.com', 'Chess.com']];
+  let savedReviews = savedInitial || [];
+  const sourcesList = () => {
+    const base = BROWSER
+      ? [['chess.com', 'Chess.com'], ['lichess', 'Lichess'], ['pgn', 'Paste PGN']]
+      : [['chess.com', 'Chess.com']];
+    if (BROWSER && savedReviews.length) base.push(['saved', `Saved (${savedReviews.length})`]);
+    return base;
+  };
   const TCS = [['rapid', 'Rapid'], ['blitz', 'Blitz'], ['bullet', 'Bullet'], ['daily', 'Daily'], ['', 'All']];
 
   let source = store.get('source', 'chess.com');
-  if (!SOURCES.some(([v]) => v === source)) source = 'chess.com';
+  if (!sourcesList().some(([v]) => v === source)) source = 'chess.com';
   let tc = store.get('tc', 'rapid');
   let onlyReviewed = false;
   let homeView = 'games'; // when games are loaded, switch cleanly between 'games' and 'demo'
@@ -378,6 +410,7 @@ async function renderHome() {
   // DOM slots for the adaptive home layout
   const shell = el('div', { class: 'home-shell' });
   const sourceTabs = el('div', { class: 'source-tabs', role: 'tablist', 'aria-label': 'Game source' });
+  enableTabKeys(sourceTabs);
   const input = el('input', { class: 'input', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
   const clearBtn = el('button', {
     class: 'input-clear', type: 'button', title: 'Clear username', 'aria-label': 'Clear username', hidden: true,
@@ -397,7 +430,7 @@ async function renderHome() {
   const form = el('form', { class: 'user-form', onsubmit: e => { e.preventDefault(); load(true); } },
     el('div', { class: 'input-wrap' }, input, clearBtn), submitBtn);
   const hint = el('p', { class: 'muted small loader-hint' },
-    BROWSER ? 'No account, no cookies. Analysis runs locally (~1–2 min per game).' : 'Enter your Chess.com username to browse recent games.');
+    BROWSER ? 'No account, no cookies. First analysis caches ~37 MB once (~1–2 min per game).' : 'Enter your Chess.com username to browse recent games.');
   const toolbar = el('div', { class: 'games-toolbar', hidden: true });
   const chips = el('div', { class: 'chips' });
   const countEl = el('span', { class: 'muted small games-count' });
@@ -406,8 +439,10 @@ async function renderHome() {
   const list = el('div', { class: 'game-list' });
   const accountPane = el('div', { class: 'source-pane' }, form, hint, toolbar, notice, list);
 
-  // Unified PGN pane (inside the same card, with live White/Black detection + saved PGNs)
+  // Unified PGN pane (inside the same card, with live White/Black detection, optional Elo + saved PGNs)
   let pgnColor = 'white';
+  let userEloEdited = false;
+  let oppEloEdited = false;
   const pgnText = el('textarea', {
     class: 'input pgn', rows: '5',
     placeholder: 'Paste a PGN from Chess.com, Lichess, or anywhere else:\n1. e4 e5 2. Nf3 Nc6 …',
@@ -420,13 +455,35 @@ async function renderHome() {
   const blackBtn = el('button', { class: 'side-opt', type: 'button', onclick: () => setPgnColor('black') },
     el('span', { class: 'piece-dot black' }), blackLabel);
   const sidePick = el('div', { class: 'side-pick', role: 'group', 'aria-label': 'Your side' }, whiteBtn, blackBtn);
+  const userEloInput = el('input', {
+    class: 'input elo-input', type: 'number', min: '100', max: '3500', step: '1',
+    placeholder: 'auto (1700)', 'aria-label': 'Your rating (optional)',
+  });
+  const oppEloInput = el('input', {
+    class: 'input elo-input', type: 'number', min: '100', max: '3500', step: '1',
+    placeholder: 'auto', 'aria-label': 'Opponent rating (optional)',
+  });
+  userEloInput.addEventListener('input', () => { userEloEdited = !!userEloInput.value; });
+  oppEloInput.addEventListener('input', () => { oppEloEdited = !!oppEloInput.value; });
+  const eloRow = el('div', { class: 'pgn-elo-row' },
+    el('label', { class: 'elo-field' }, el('span', { class: 'muted tiny' }, 'Your Elo (optional)'), userEloInput),
+    el('label', { class: 'elo-field' }, el('span', { class: 'muted tiny' }, 'Opponent Elo'), oppEloInput));
   const pgnError = el('p', { class: 'error small', hidden: true });
   const savedPgnBox = el('div', { class: 'saved-pgns', hidden: true });
+
+  function syncPgnEloFromHeaders() {
+    const valid = v => (/^\d+$/.test(v) && Number(v) >= 100 && Number(v) <= 3500 ? v : '');
+    const wNum = valid(pgnHeader(pgnText.value, 'WhiteElo'));
+    const bNum = valid(pgnHeader(pgnText.value, 'BlackElo'));
+    if (!userEloEdited) userEloInput.value = pgnColor === 'white' ? wNum : bNum;
+    if (!oppEloEdited) oppEloInput.value = pgnColor === 'white' ? bNum : wNum;
+  }
 
   function setPgnColor(c) {
     pgnColor = c;
     whiteBtn.classList.toggle('on', c === 'white');
     blackBtn.classList.toggle('on', c === 'black');
+    syncPgnEloFromHeaders();
   }
 
   pgnText.addEventListener('input', () => {
@@ -434,6 +491,7 @@ async function renderHome() {
     const b = pgnHeader(pgnText.value, 'Black');
     whiteLabel.textContent = w ? `White · ${w}` : 'I played White';
     blackLabel.textContent = b ? `Black · ${b}` : 'I played Black';
+    syncPgnEloFromHeaders();
   });
 
   const pgnForm = el('form', {
@@ -442,7 +500,10 @@ async function renderHome() {
       e.preventDefault();
       pgnError.hidden = true;
       try {
-        const { id } = await post('/api/pgn', { pgn: pgnText.value, user_color: pgnColor });
+        const body = { pgn: pgnText.value, user_color: pgnColor };
+        if (userEloEdited && userEloInput.value) body.user_elo = Number(userEloInput.value);
+        if (oppEloEdited && oppEloInput.value) body.opp_elo = Number(oppEloInput.value);
+        const { id } = await post('/api/pgn', body);
         track('pgn.ok');
         location.hash = `#/game/${id}`;
       } catch (err) {
@@ -451,8 +512,9 @@ async function renderHome() {
         pgnError.hidden = false;
       }
     },
-  }, pgnText, el('div', { class: 'pgn-row' }, sidePick, el('button', { class: 'btn primary', type: 'submit' }, 'Review this game')), pgnError);
+  }, pgnText, eloRow, el('div', { class: 'pgn-row' }, sidePick, el('button', { class: 'btn primary', type: 'submit' }, 'Review this game')), pgnError);
   const pgnPane = el('div', { class: 'source-pane', hidden: true }, pgnForm, savedPgnBox);
+  const savedPane = el('div', { class: 'source-pane', hidden: true });
 
   function updateClear() {
     clearBtn.hidden = !input.value.trim();
@@ -460,7 +522,7 @@ async function renderHome() {
   input.addEventListener('input', updateClear);
 
   function hasActiveUser() {
-    return source !== 'pgn' && !!input.value.trim();
+    return (source !== 'pgn' && source !== 'saved' && !!input.value.trim()) || (source === 'saved' && savedReviews.length > 0);
   }
 
   function syncLayout() {
@@ -473,12 +535,14 @@ async function renderHome() {
     viewDemoBtn.classList.toggle('on', homeView === 'demo');
     viewDemoBtn.setAttribute('aria-selected', String(homeView === 'demo'));
     hint.hidden = active;
-    toolbar.hidden = !active;
+    toolbar.hidden = !active || source === 'saved';
     submitBtn.textContent = active ? 'Refresh' : 'Load games';
   }
 
   function drawChips() {
-    sourceTabs.replaceChildren(...SOURCES.map(([v, label]) =>
+    const srcs = sourcesList();
+    sourceTabs.style.setProperty('--tabs', String(srcs.length));
+    sourceTabs.replaceChildren(...srcs.map(([v, label]) =>
       el('button', {
         class: 'source-tab' + (v === source ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': String(v === source),
         onclick: () => switchSource(v),
@@ -502,8 +566,24 @@ async function renderHome() {
     const label = `${source === 'lichess' ? 'Lichess' : 'Chess.com'} username`;
     input.placeholder = label;
     input.setAttribute('aria-label', label);
-    accountPane.hidden = source === 'pgn';
+    accountPane.hidden = source === 'pgn' || source === 'saved';
     pgnPane.hidden = source !== 'pgn';
+    savedPane.hidden = source !== 'saved';
+  }
+
+  async function renderSavedTab() {
+    if (!BROWSER) return;
+    try {
+      savedReviews = await api('/api/games?source=saved');
+    } catch { savedReviews = []; }
+    if (!alive) return;
+    if (!savedReviews.length) {
+      savedPane.replaceChildren(el('p', { class: 'muted small' }, 'No reviews saved in this browser yet.'));
+      return;
+    }
+    savedPane.replaceChildren(
+      el('p', { class: 'muted small saved-note' }, 'Games already analysed and cached in this browser — open instantly, no wait.'),
+      el('div', { class: 'game-list' }, ...savedReviews.map(gameRow)));
   }
 
   async function loadSavedPgns() {
@@ -548,6 +628,11 @@ async function renderHome() {
 
   async function load(autoFallback = false) {
     homeView = 'games';
+    if (source === 'saved') {
+      syncLayout();
+      renderSavedTab();
+      return;
+    }
     if (source === 'pgn') {
       syncLayout();
       loadSavedPgns();
@@ -595,7 +680,9 @@ async function renderHome() {
       track(`list.${source === 'lichess' ? 'lichess' : 'chesscom'}.fail`);
       loadedGames = [];
       countEl.textContent = '';
-      list.replaceChildren(el('p', { class: 'error' }, e.message));
+      list.replaceChildren(el('div', { class: 'error-box' },
+        el('p', { class: 'error' }, e.message),
+        BROWSER ? el('button', { class: 'btn soft small', type: 'button', onclick: () => switchSource('pgn') }, 'Paste a PGN instead →') : null));
     }
   }
 
@@ -607,13 +694,15 @@ async function renderHome() {
     notice.hidden = true;
     onlyReviewed = false;
     loadedGames = [];
-    if (source !== 'pgn') {
+    if (source !== 'pgn' && source !== 'saved') {
       input.value = getUser(source);
       updateClear();
     }
     drawChips();
     syncLayout();
-    if (source === 'pgn') {
+    if (source === 'saved') {
+      renderSavedTab();
+    } else if (source === 'pgn') {
       loadSavedPgns();
     } else if (input.value.trim()) {
       load(false);
@@ -630,7 +719,7 @@ async function renderHome() {
   const hero = el('section', { class: 'hero' },
     el('h1', {}, 'Chess reviews for real humans, not Grandmasters'),
     el('p', { class: 'hero-lead muted' },
-      'Stockfish assumes perfect play. HumanChess pairs it with Maia-3 for your real rating — right in your browser, no account.'),
+      'Engines dismiss practical moves because a GM would find 5 perfect replies in a row. HumanChess pairs Stockfish + Maia-3 for your actual Elo.'),
     el('div', { class: 'three-key-inline' },
       keyBadge('best', 'Best', 'The strongest move according to Stockfish'),
       keyBadge('simple', 'Simplest', 'Within ~0.6 pawns of best, easiest to play well at your level'),
@@ -662,17 +751,21 @@ async function renderHome() {
     onclick: () => setHomeView('demo'),
   }, el('span', { class: 'mode-spark' }, '✦'), `Interactive demo (${demos.length})`);
 
+  const modeSwitch = demoSection ? el('div', { class: 'mode-switch', role: 'tablist', 'aria-label': 'Home section' }, viewGamesBtn, viewDemoBtn) : null;
+  if (modeSwitch) enableTabKeys(modeSwitch);
+
   const compactHead = el('div', { class: 'home-compact-head' },
-    demoSection ? el('div', { class: 'mode-switch', role: 'tablist', 'aria-label': 'Home section' }, viewGamesBtn, viewDemoBtn) : el('h1', {}, 'Your games'),
+    modeSwitch || el('h1', {}, 'Your games'),
     BROWSER ? el('span', { class: 'muted small compact-privacy' }, '🔒 Runs locally · your games never leave this browser') : null);
 
   const gamesCard = el('section', { class: 'card games-card' },
     el('div', { class: 'loader-head' },
       el('h2', {}, 'Review your own game'),
       BROWSER ? el('span', { class: 'privacy-pill' }, '🔒 In-browser · private') : null),
-    SOURCES.length > 1 ? sourceTabs : null,
+    sourcesList().length > 1 ? sourceTabs : null,
     accountPane,
-    BROWSER ? pgnPane : null);
+    BROWSER ? pgnPane : null,
+    BROWSER ? savedPane : null);
 
   const topBand = el('div', { class: 'home-top' }, hero, gamesCard);
 
@@ -682,13 +775,14 @@ async function renderHome() {
   demoWidget?.mount();
 
   // Initialize input & state
-  if (source !== 'pgn') {
+  if (source !== 'pgn' && source !== 'saved') {
     input.value = getUser(source);
     updateClear();
   }
   drawChips();
   syncLayout();
-  if (source === 'pgn') loadSavedPgns();
+  if (source === 'saved') renderSavedTab();
+  else if (source === 'pgn') loadSavedPgns();
   else if (input.value.trim()) load(false);
 }
 
@@ -701,11 +795,16 @@ function buildDemoShowcase(demos, hooks) {
   let cg = null;
 
   const tabs = el('div', { class: 'demo-tabs', role: 'tablist', 'aria-label': 'Demo situations' });
+  enableTabKeys(tabs);
   const metaBar = el('div', { class: 'demo-meta' });
   const boardHost = el('div', { class: 'cg-host' });
   const boardBox = el('div', { class: 'demo-board' }, boardHost);
   const playbackBar = el('div', { class: 'demo-playback', hidden: true });
   const legendEl = el('div', { class: 'legend demo-legend' });
+  const copyLinkBtn = el('button', {
+    class: 'btn small copy-btn', type: 'button',
+    onclick: () => copyText(copyLinkBtn, new URL(`#/demo/${demos[idx].id}`, location.href).href, 'Link copied!'),
+  }, 'Copy link');
   const exploreLink = el('a', { class: 'btn primary small demo-explore-btn', href: `#/demo/${demos[0].id}` }, 'Open full board →');
   const takeawayBox = el('div', { class: 'demo-takeaway' });
   const optionsBox = el('div', { class: 'demo-options' });
@@ -870,13 +969,14 @@ function buildDemoShowcase(demos, hooks) {
         el('div', { class: 'opt-body' },
           n[primary] ? el('p', {}, ...richText(n[primary])) : null,
           ...others.map(r => (n[r] ? el('p', { class: 'secondary' }, ...richText(n[r])) : null)),
-          el('div', { class: 'facts' },
-            fact('Stockfish eval', c.eval, 'Objective engine evaluation'),
-            fact('At your level', c.at_your_level, 'Expected score if you keep playing at your level'),
-            fact('Vs a human', c.vs_human, 'Expected score against a real opponent of their level'),
+          factsGrid([
+            ['Engine eval', c.eval, 'Objective Stockfish score assuming perfect play from both sides.'],
+            ['Vs best defense', c.at_your_level, 'Expected score if you play at your Elo against Stockfish’s best replies.'],
+            ['Vs real human', c.vs_human, 'Expected score when both players play like humans of their Elo.'],
             c.opponent_error_prob > 0
-              ? fact('Opponent errs', pct(c.opponent_error_prob), 'Chance that the opponent replies with a mistake')
-              : fact('Found by', pct(c.naturalness), 'How many players at your level choose this move')),
+              ? ['Opp. blunders', pct(c.opponent_error_prob), 'Estimated chance your opponent answers with a costly mistake.']
+              : ['Human pick', pct(c.naturalness), 'How often players at your Elo choose this move according to Maia-3.'],
+          ]),
           el('div', { class: 'opt-actions' },
             el('button', { class: 'link', type: 'button', onclick: () => startPlayback(c.line.uci, `${ROLES[primary].label}: ${c.move}`) }, '▶ Watch the line'),
             traps?.[0]?.punishment_uci
@@ -938,7 +1038,7 @@ function buildDemoShowcase(demos, hooks) {
       el('div', { class: 'demo-head-text' },
         el('span', { class: 'kicker' }, '✦ Interactive demo · 4 real positions'),
         el('h2', {}, 'Where Stockfish misses the human move')),
-      exploreLink),
+      el('div', { class: 'demo-head-actions' }, copyLinkBtn, exploreLink)),
     tabs,
     el('div', { class: 'demo-stage' },
       el('div', { class: 'demo-board-col' },
@@ -1060,6 +1160,7 @@ async function renderDemo(id) {
   }
   const demoIdx = Math.max(0, demos.findIndex(d => d.id === id));
   const demo = demos[demoIdx];
+  document.title = `${demo.short_title} — HumanChess`;
   Object.assign(S, {
     id: demo.id, isDemo: true, demo, demos, demoIdx,
     user: 'You', review: null, cur: demo.ply, variation: null, analyses: new Map(),
@@ -1106,6 +1207,7 @@ async function renderDemo(id) {
 // ---------------------------------------------------------------- review view
 
 async function renderReview(id, startPly = 0) {
+  document.title = 'Review — HumanChess';
   const app = $('#app');
   Object.assign(S, {
     id, isDemo: false, demo: null, demos: null, demoIdx: 0,
@@ -1116,6 +1218,14 @@ async function renderReview(id, startPly = 0) {
   cleanup = () => {
     S.alive = false;
     clearInterval(S.autoplay);
+    if (BROWSER) {
+      if (S.job?.id && !['done', 'error', 'cancelled'].includes(S.job.status)) {
+        api(`/api/jobs/${S.job.id}`, { method: 'DELETE' }).catch(() => {});
+      }
+      if (S.posJob?.job?.id && !['done', 'error', 'cancelled'].includes(S.posJob.job.status)) {
+        api(`/api/jobs/${S.posJob.job.id}`, { method: 'DELETE' }).catch(() => {});
+      }
+    }
     // Chessground keeps redrawing its arrows when its element goes away, and prints NaN errors.
     S.cg?.destroy();
     S.cg = null;
@@ -1133,6 +1243,7 @@ async function renderReview(id, startPly = 0) {
   S.src = S.meta.demo ? 'demo' : S.meta.source === 'lichess' ? 'lichess' : S.meta.source === 'pgn' ? 'pgn' : 'chesscom';
   track(`open.${S.src}`);
   S.user = S.meta.username || S.user;
+  document.title = `${S.user} vs ${S.meta.opponent} — HumanChess`;
   S.startFen = game.start_fen;
   S.plies = game.plies;
   S.orientation = S.meta.user_color;
@@ -1160,9 +1271,10 @@ function setReview(review) {
 }
 
 async function pollJob(job, onTick) {
-  while (S.alive && job.status !== 'done' && job.status !== 'error') {
+  while (S.alive && !['done', 'error', 'cancelled'].includes(job.status)) {
     onTick(job);
     await sleep(job.kind === 'position' ? 1000 : 1500);
+    if (!S.alive) return job;
     job = await api(`/api/jobs/${job.id}`);
   }
   return job;
@@ -1250,11 +1362,19 @@ function buildLayout(app) {
   d.graph = el('div', { class: 'graph' });
   d.moves = el('div', { class: 'moves' });
   d.sound = el('button', { class: 'icon-btn hide-compact', title: 'Move sounds', 'aria-label': 'Move sounds', onclick: toggleSound });
-  const tab = (key, label) => el('button', { class: 'tab', role: 'tab', onclick: () => setTab(key) }, label);
+  const tab = (key, label) => el('button', { class: 'tab', type: 'button', role: 'tab', onclick: () => setTab(key) }, label);
   d.tabs = { coach: tab('coach', 'Coach'), moves: tab('moves', 'Moves') };
+  const tabBar = el('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Review panel' }, d.tabs.coach, d.tabs.moves);
+  enableTabKeys(tabBar);
+  const copyFenBtn = el('button', {
+    class: 'btn small copy-btn', type: 'button',
+    onclick: () => copyText(copyFenBtn, currentFen(), 'FEN copied!'),
+  }, 'Copy FEN');
   d.panes = {
     coach: el('div', { class: 'pane', role: 'tabpanel' }, d.coach),
-    moves: el('div', { class: 'pane', role: 'tabpanel' }, d.moves,
+    moves: el('div', { class: 'pane', role: 'tabpanel' },
+      el('div', { class: 'moves-tools' }, copyFenBtn),
+      d.moves,
       el('p', { class: 'muted tiny keys' }, 'Keys: ← → moves · N/P key moments · 1/2/3 options · F flip · Esc back to the game')),
   };
   d.panesBox = el('div', { class: 'panes' }, d.panes.coach, d.panes.moves);
@@ -1280,6 +1400,10 @@ function buildLayout(app) {
     : [S.meta.opening, tcLabel(S.meta.time_control), whenLabel(S.meta.end_time)].filter(Boolean).join(' · ');
   const backText = S.isDemo ? '← home' : '← games';
   const extLabel = S.meta.source === 'lichess' ? 'on Lichess ↗' : 'on Chess.com ↗';
+  const demoCopyBtn = S.isDemo ? el('button', {
+    class: 'link small', type: 'button',
+    onclick: () => copyText(demoCopyBtn, new URL(`#/demo/${S.demo.id}`, location.href).href, 'Link copied!'),
+  }, 'Copy link') : null;
   app.replaceChildren(
     el('div', { class: 'review' + (S.isDemo ? ' demo-review' : '') },
       el('section', { class: 'board-col' },
@@ -1295,7 +1419,7 @@ function buildLayout(app) {
           el('div', { class: 'side-top' },
             el('a', { class: 'back', href: '#/' }, backText),
             S.isDemo
-              ? el('span', { class: 'tag demo' }, `Demo ${S.demoIdx + 1} of ${S.demos.length}`)
+              ? el('span', { class: 'side-top-right' }, demoCopyBtn, el('span', { class: 'tag demo' }, `Demo ${S.demoIdx + 1} of ${S.demos.length}`))
               : S.meta.url ? el('a', { class: 'back', href: S.meta.url, target: '_blank', rel: 'noopener' }, extLabel) : null),
           el('div', { class: 'side-title' },
             S.isDemo
@@ -1304,7 +1428,7 @@ function buildLayout(app) {
             el('span', { class: 'muted small' }, opening)),
           d.summary,
           d.graph),
-        el('div', { class: 'tabs', role: 'tablist' }, d.tabs.coach, d.tabs.moves),
+        tabBar,
         d.panesBox)),
   );
 
@@ -1706,7 +1830,7 @@ function qualityTable() {
 function updateCoach() {
   const c = S.dom.coach;
   if (!S.review) {
-    c.replaceChildren(...reviewProgress());
+    c.replaceChildren(...reviewProgress().filter(Boolean));
     return;
   }
   const parts = [];
@@ -1719,7 +1843,7 @@ function updateCoach() {
     parts.push(...moveInfo());
     parts.push(analyseButton());
   }
-  c.replaceChildren(...parts);
+  c.replaceChildren(...parts.filter(Boolean));
   // A new position starts at the top of the panel; choosing another card or stepping
   // through a line keeps the reader where they are.
   const at = S.variation ? `v${S.variation.base}` : S.cur;
@@ -1754,12 +1878,22 @@ function reviewProgress() {
     const left = (job.elapsed / f) * (1 - f);
     eta = left > 90 ? `About ${Math.round(left / 60)} minutes to go` : left > 30 ? 'A minute or so to go' : 'Almost done';
   }
+  const cancelBtn = el('button', {
+    class: 'btn small', type: 'button',
+    onclick: async () => {
+      if (BROWSER && job?.id) await api(`/api/jobs/${job.id}`, { method: 'DELETE' }).catch(() => {});
+      location.hash = '#/';
+    },
+  }, 'Cancel');
   return [
     coachHead('Studying your game', eta),
     el('ol', { class: 'steps' }, ...steps.map((s, i) =>
       el('li', { class: i < stage ? 'done' : i === stage ? 'now' : '' }, el('span', { class: 'step-dot' }, i < stage ? '✓' : i + 1), s))),
     progressBar(f, msg),
-    el('p', { class: 'muted small' }, 'Meanwhile you can step through the moves and move the pieces on the board.'),
+    BROWSER && stage < 0 ? el('p', { class: 'muted small' }, 'First visit caches ~37 MB of engine files once.') : null,
+    el('div', { class: 'progress-actions' },
+      el('p', { class: 'muted small' }, 'Meanwhile you can step through the moves on the board.'),
+      cancelBtn),
   ];
 }
 
@@ -1841,7 +1975,7 @@ function moveInfo() {
 function analyseButton() {
   const key = currentHistory().join(' ');
   const pj = S.posJob?.key === key ? S.posJob.job : null;
-  if (pj && pj.status !== 'done' && pj.status !== 'error') {
+  if (pj && !['done', 'error', 'cancelled'].includes(pj.status)) {
     return progressBar(pj.fraction || 0, pj.message || 'Queued');
   }
   const fen = currentFen();
@@ -2088,11 +2222,14 @@ function optionRow({ c, roles }, i, n, playedUci) {
     el('div', { class: 'opt-body' },
       switcher,
       ...texts,
-      el('div', { class: 'facts' },
-        fact('At your level', c.at_your_level, 'Expected evaluation if you keep playing at your level'),
-        fact('Vs a human', c.vs_human, 'Expected evaluation against a real opponent of their level'),
-        fact('Found by', pct(c.naturalness), 'How many players at your level would choose it'),
-        c.opponent_error_prob > 0 ? fact('Opponent errs', pct(c.opponent_error_prob), 'Chance that the opponent replies with a mistake') : null),
+      factsGrid([
+        ['Vs best defense', c.at_your_level, 'Expected score if you play at your Elo against Stockfish’s best replies.'],
+        ['Vs real human', c.vs_human, 'Expected score when both players play like humans of their Elo.'],
+        ['Human pick', pct(c.naturalness), 'How often players at your Elo choose this move according to Maia-3.'],
+        c.opponent_error_prob > 0
+          ? ['Opp. blunders', pct(c.opponent_error_prob), 'Estimated chance your opponent answers with a costly mistake.']
+          : null,
+      ]),
       el('div', { class: 'opt-actions' },
         el('button', { class: 'link', onclick: () => playLine(c.line.uci, `${ROLES[primary].label}: ${c.move}`) }, '▶ Show the line'),
         traps?.[0]?.punishment_uci
@@ -2100,6 +2237,33 @@ function optionRow({ c, roles }, i, n, playedUci) {
           : null)));
 }
 
-function fact(label, value, title) {
-  return el('div', { class: 'fact', title }, el('span', { class: 'muted' }, label), el('b', {}, value));
+function factsGrid(entries) {
+  const items = entries.filter(Boolean);
+  const tip = el('p', { class: 'fact-tip muted small', hidden: true });
+  let activeBtn = null;
+  const buttons = items.map(([label, value, desc]) => {
+    const btn = el('button', {
+      class: 'fact', type: 'button', title: desc, 'aria-expanded': 'false',
+      onclick: () => {
+        const same = activeBtn === btn;
+        if (activeBtn) {
+          activeBtn.classList.remove('on');
+          activeBtn.setAttribute('aria-expanded', 'false');
+        }
+        if (same) {
+          activeBtn = null;
+          tip.hidden = true;
+        } else {
+          activeBtn = btn;
+          btn.classList.add('on');
+          btn.setAttribute('aria-expanded', 'true');
+          tip.replaceChildren(el('b', {}, `${label}: `), desc);
+          tip.hidden = false;
+          tip.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      },
+    }, el('span', { class: 'muted' }, label), el('b', {}, value));
+    return btn;
+  });
+  return el('div', { class: 'facts-wrap' }, el('div', { class: 'facts' }, ...buttons), tip);
 }

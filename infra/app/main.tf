@@ -231,6 +231,11 @@ resource "aws_lambda_permission" "url_invoke" {
 # few DynamoDB counter writes. No reserved concurrency: the account's quota is small and the
 # daily counter is the cap.
 
+resource "random_password" "llm_salt" {
+  length  = 32
+  special = false
+}
+
 resource "aws_lambda_function" "llm" {
   function_name    = "${local.prefix}-llm"
   role             = aws_iam_role.llm.arn
@@ -248,6 +253,7 @@ resource "aws_lambda_function" "llm" {
       SMARTCHESS_TABLE = aws_dynamodb_table.data.name
       GROQ_API_KEY     = var.groq_api_key
       ALLOWED_ORIGIN   = var.site_origin
+      LLM_SALT         = random_password.llm_salt.result
       LLM_PER_IP_HOUR  = var.llm_per_ip_hour
       LLM_PER_DAY      = var.llm_per_day
     }

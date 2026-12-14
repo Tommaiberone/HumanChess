@@ -22,11 +22,10 @@
         <input class="input" id="password" type="password" name="password" autocomplete="current-password" required autofocus>
       </label>
       <p class="error" id="wrong" hidden>Wrong password: try again.</p>
+      <p class="error" id="locked" hidden>Too many attempts: wait a few minutes and try again.</p>
       <button class="btn primary" type="submit">Sign in</button>
     </form>
   </main>
-  <script>
-    if (new URLSearchParams(location.search).has('wrong')) document.getElementById('wrong').hidden = false;
-  </script>
+  <script src="/static/login.js" defer></script>
 </body>
 </html>

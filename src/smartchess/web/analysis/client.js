@@ -3,10 +3,16 @@
 
 const MODEL_CACHE = 'smartchess-models-v1';
 
-/** How many workers to run: one core is left to the page, and phones get fewer (memory). */
+const abortError = () => Object.assign(new Error('Analysis cancelled'), { name: 'AbortError' });
+
+/** How many workers to run: one core is left to the page, and iOS / low-RAM devices stay on 1 to avoid tab OOMs. */
 export function defaultWorkers() {
   const cores = navigator.hardwareConcurrency || 4;
-  const phone = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  const ua = navigator.userAgent || '';
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
+  const lowMem = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
+  if (ios || lowMem) return 1;
+  const phone = /Android|Mobile/i.test(ua);
   return Math.max(1, Math.min(phone ? 2 : 4, cores - 1));
 }
 
@@ -44,10 +50,11 @@ export async function loadModel(url, onProgress = () => {}) {
 }
 
 class Slot {
-  constructor(base, onIdle) {
+  constructor(base, onCrash) {
     this.busy = false;
+    this.dead = false;
     this.pending = new Map();
-    this.onIdle = onIdle;
+    this.onCrash = onCrash;
     this.stockfish = new Worker(new URL('stockfish/stockfish-19-lite-single.js', base));
     this.worker = new Worker(new URL('analysis.worker.js', base), { type: 'module' });
     // The page only relays UCI text between the two workers.
@@ -55,8 +62,11 @@ class Slot {
       const line = typeof e.data === 'string' ? e.data : e.data?.line;
       if (line) this.worker.postMessage({ type: 'sf', line });
     };
+    this.stockfish.onerror = e => this._fail(new Error(e.message || 'Stockfish engine crashed'));
+    this.stockfish.onmessageerror = () => this._fail(new Error('Stockfish engine crashed'));
     this.worker.onmessage = e => this._message(e.data);
     this.worker.onerror = e => this._fail(new Error(e.message || 'The analysis worker crashed'));
+    this.worker.onmessageerror = () => this._fail(new Error('The analysis worker crashed'));
     this.ready = new Promise((resolve, reject) => { this._ready = { resolve, reject }; });
   }
 
@@ -67,15 +77,20 @@ class Slot {
     else if (m.type === 'result' || m.type === 'error') {
       const job = this.pending.get(m.id);
       this.pending.delete(m.id);
+      if (!job) return;
       if (m.type === 'result') job.resolve(m.result);
       else job.reject(new Error(m.message));
     }
   }
 
   _fail(error) {
+    if (this.dead) return;
+    this.dead = true;
+    this.close();
     this._ready.reject(error);
     for (const job of this.pending.values()) job.reject(error);
     this.pending.clear();
+    this.onCrash?.(this, error);
   }
 
   init(config, transfer = []) {
@@ -84,6 +99,7 @@ class Slot {
   }
 
   run(id, kind, task) {
+    if (this.dead) return Promise.reject(new Error('The analysis worker stopped'));
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ type: 'task', id, kind, task });
@@ -123,7 +139,7 @@ export class AnalysisPool {
       onProgress('Starting the engines', 1);
       const config = { ortBase: new URL('ort/', this.base).href, stockfish: this.stockfishOptions, settings: this.settings };
       for (let i = 0; i < this.size; i++) {
-        const slot = new Slot(this.base);
+        const slot = new Slot(this.base, (dead, err) => this._onCrash(dead, err));
         this.slots.push(slot);
         // Each worker gets its own copy of the model bytes (moved, not cloned again).
         const copy = model.slice();
@@ -139,27 +155,60 @@ export class AnalysisPool {
     return this.starting;
   }
 
-  run(kind, task) {
+  _onCrash(dead, error) {
+    this.slots = this.slots.filter(s => s !== dead);
+    if (!this.slots.length) {
+      this.starting = null;
+      while (this.queue.length) this.queue.shift().reject(error);
+    }
+  }
+
+  run(kind, task, { tag = null, signal = null } = {}) {
+    if (signal?.aborted) return Promise.reject(abortError());
     return new Promise((resolve, reject) => {
-      this.queue.push({ kind, task, resolve, reject });
+      const entry = { kind, task, tag, signal, resolve, reject };
+      if (signal) {
+        signal.addEventListener('abort', () => {
+          const i = this.queue.indexOf(entry);
+          if (i >= 0) {
+            this.queue.splice(i, 1);
+            reject(abortError());
+          }
+        }, { once: true });
+      }
+      this.queue.push(entry);
       this._pump();
     });
   }
 
+  /** Drop every queued (not yet started) task belonging to `tag`. */
+  cancel(tag) {
+    const keep = [];
+    for (const job of this.queue) {
+      if (job.tag === tag) job.reject(abortError());
+      else keep.push(job);
+    }
+    this.queue = keep;
+  }
+
   _pump() {
     for (const slot of this.slots) {
-      if (slot.busy || !this.queue.length) continue;
+      if (slot.dead || slot.busy || !this.queue.length) continue;
       const job = this.queue.shift();
+      if (job.signal?.aborted) {
+        job.reject(abortError());
+        continue;
+      }
       slot.busy = true;
       slot.run(this.nextId++, job.kind, job.task).then(job.resolve, job.reject).finally(() => {
         slot.busy = false;
-        this._pump();
+        if (!slot.dead) this._pump();
       });
     }
   }
 
   close() {
-    this.slots.forEach(s => s.close());
+    this.slots.forEach(s => { s.dead = true; s.close(); });
     this.slots = [];
     this.starting = null;
   }

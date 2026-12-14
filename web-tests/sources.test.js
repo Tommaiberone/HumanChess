@@ -28,3 +28,29 @@ test('the Lichess export is asked for the moves, so the game opens on the board'
     globalThis.fetch = realFetch;
   }
 });
+
+test('pasted PGNs respect explicit Elo overrides and fall back to PGN headers', () => {
+  const base = {
+    id: 'pgn_test_1',
+    source: 'pgn',
+    user_color: 'white',
+    white: { username: 'Alice', rating: 1300, result: 'win' },
+    black: { username: 'Bob', rating: 1350, result: 'resigned' },
+    pgn: '[White "Alice"]\n[Black "Bob"]\n[WhiteElo "1300"]\n[BlackElo "1350"]\n\n1. e4 e5 2. Nf3 Nc6 *\n',
+  };
+  const fromHeaders = gameMoves(base, '');
+  assert.equal(fromHeaders.summary.user_rating, 1300);
+  assert.equal(fromHeaders.summary.opponent_rating, 1350);
+
+  const overridden = gameMoves({
+    ...base,
+    user_elo: 1650,
+    opp_elo: 1700,
+    white: { ...base.white, rating: 1650 },
+    black: { ...base.black, rating: 1700 },
+  }, '');
+  assert.equal(overridden.summary.user_rating, 1650);
+  assert.equal(overridden.summary.opponent_rating, 1700);
+  assert.equal(overridden.summary.user_maia_elo, 1650);
+  assert.equal(overridden.summary.opp_maia_elo, 1700);
+});

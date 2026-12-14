@@ -7,6 +7,8 @@ import hashlib
 import hmac
 import os
 import secrets
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -74,15 +76,27 @@ def create_app(service: Service | None = None, default_user: str | None = None,
                 return JSONResponse({"detail": "Sign in again"}, status_code=401)
             return RedirectResponse("/login", status_code=303)
 
+        # Per-IP brake against password brute-force (10 failed attempts / 5 min).
+        failed_logins: dict[str, deque[float]] = defaultdict(deque)
+
         @app.get("/login")
         def login_page():
             return FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
 
         @app.post("/login")
         async def login(request: Request):
+            ip = request.client.host if request.client else "unknown"
+            now = time.time()
+            attempts = failed_logins[ip]
+            while attempts and now - attempts[0] > 300:
+                attempts.popleft()
+            if len(attempts) >= 10:
+                return RedirectResponse("/login?locked", status_code=303)
             form = parse_qs((await request.body()).decode())
             if not secrets.compare_digest(form.get("password", [""])[0].encode(), password.encode()):
+                attempts.append(now)
                 return RedirectResponse("/login?wrong", status_code=303)
+            attempts.clear()
             response = RedirectResponse("/", status_code=303)
             response.set_cookie(SESSION_COOKIE, session.decode(), max_age=400 * 86400, httponly=True,
                                 secure=request.url.scheme == "https", samesite="lax")

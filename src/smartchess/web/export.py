@@ -57,7 +57,7 @@ def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_ur
         raise SystemExit("The browser bundles are missing: run `pnpm install && pnpm run build` first")
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(STATIC_DIR, out / "static", ignore=shutil.ignore_patterns("login.html", "index.html"))
+    shutil.copytree(STATIC_DIR, out / "static", ignore=shutil.ignore_patterns("login.html", "login.js", "index.html"))
     shown = demos(STATIC_DIR)
 
     index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
