@@ -272,7 +272,9 @@ function route() {
   document.body.classList.toggle('in-review', inBoard);
   document.body.classList.remove('compact-review');
   $('#app').classList.remove('home');
-  const topAbout = $('.top-link');
+  const topDemo = $('.top-demo');
+  if (topDemo) topDemo.classList.toggle('on', /^#\/demo(\/|$)/.test(location.hash));
+  const topAbout = $('.top-about');
   if (topAbout) topAbout.classList.toggle('on', location.hash === '#/about');
   const m = location.hash.match(/^#\/game\/(\w+)(?:\/(\d+))?/);
   const dm = location.hash.match(/^#\/demo(?:\/([\w-]+))?/);
@@ -369,6 +371,7 @@ async function renderHome() {
   if (!SOURCES.some(([v]) => v === source)) source = 'chess.com';
   let tc = store.get('tc', 'rapid');
   let onlyReviewed = false;
+  let homeView = 'games'; // when games are loaded, switch cleanly between 'games' and 'demo'
   let loadedGames = [];
   let loadSeq = 0;
 
@@ -462,7 +465,13 @@ async function renderHome() {
 
   function syncLayout() {
     const active = hasActiveUser();
+    if (!active) homeView = 'games';
     shell.classList.toggle('has-games', active);
+    shell.classList.toggle('viewing-demo', active && homeView === 'demo');
+    viewGamesBtn.classList.toggle('on', homeView === 'games');
+    viewGamesBtn.setAttribute('aria-selected', String(homeView === 'games'));
+    viewDemoBtn.classList.toggle('on', homeView === 'demo');
+    viewDemoBtn.setAttribute('aria-selected', String(homeView === 'demo'));
     hint.hidden = active;
     toolbar.hidden = !active;
     submitBtn.textContent = active ? 'Refresh' : 'Load games';
@@ -538,6 +547,7 @@ async function renderHome() {
   }
 
   async function load(autoFallback = false) {
+    homeView = 'games';
     if (source === 'pgn') {
       syncLayout();
       loadSavedPgns();
@@ -592,6 +602,7 @@ async function renderHome() {
   function switchSource(next) {
     if (next === source) return;
     source = next;
+    homeView = 'games';
     store.set('source', source);
     notice.hidden = true;
     onlyReviewed = false;
@@ -612,20 +623,19 @@ async function renderHome() {
     }
   }
 
-  // Hero (full welcome view) + compact header (when user games are loaded)
-  const keyItem = (role, name, desc) => el('div', { class: `key-item k-${role}` },
-    jIcon(role, 'sm'),
-    el('span', {}, el('b', {}, name), ' — ', desc));
+  // Compact welcome hero (keeps the entire interactive demo visible above the fold)
+  const keyBadge = (role, name, title) => el('span', { class: `key-badge k-${role}`, title },
+    jIcon(role, 'sm'), el('b', {}, name));
 
   const hero = el('section', { class: 'hero' },
-    el('span', { class: 'eyebrow' }, BROWSER ? 'Stockfish + Maia-3 · Runs in your browser' : 'Stockfish + Maia-3'),
     el('h1', {}, 'Chess reviews for real humans, not Grandmasters'),
     el('p', { class: 'hero-lead muted' },
-      'Stockfish assumes your opponent will find every computer refutation. HumanChess weighs both players\' real ratings to show three paths at every key moment:'),
-    el('div', { class: 'three-key' },
-      keyItem('best', 'Best', 'Stockfish\'s strongest move.'),
-      keyItem('simple', 'Simplest', 'Within ~0.6 pawns of best, easiest to play well at your level.'),
-      keyItem('tricky', 'Trickiest', 'Within ~1 pawn of best, hardest for your opponent to answer.')));
+      'Stockfish assumes perfect play. HumanChess pairs it with Maia-3 for your real rating — right in your browser, no account.'),
+    el('div', { class: 'three-key-inline' },
+      keyBadge('best', 'Best', 'The strongest move according to Stockfish'),
+      keyBadge('simple', 'Simplest', 'Within ~0.6 pawns of best, easiest to play well at your level'),
+      keyBadge('tricky', 'Trickiest', 'Within ~1 pawn of best, hardest for your opponent to answer'),
+      el('a', { class: 'link small key-more', href: '#/about' }, 'How it works')));
 
   const demoWidget = demos.length ? buildDemoShowcase(demos, {
     setCg: cg => { demoCg = cg; },
@@ -635,19 +645,31 @@ async function renderHome() {
   }) : null;
   const demoSection = demoWidget?.el || null;
 
+  const setHomeView = next => {
+    homeView = next;
+    syncLayout();
+    if (next === 'demo') {
+      trackDemoOnce();
+      requestAnimationFrame(() => demoWidget?.resize());
+    }
+  };
+  const viewGamesBtn = el('button', {
+    class: 'mode-btn on', type: 'button', role: 'tab', 'aria-selected': 'true',
+    onclick: () => setHomeView('games'),
+  }, 'Your games');
+  const viewDemoBtn = el('button', {
+    class: 'mode-btn mode-demo', type: 'button', role: 'tab', 'aria-selected': 'false',
+    onclick: () => setHomeView('demo'),
+  }, el('span', { class: 'mode-spark' }, '✦'), `Interactive demo (${demos.length})`);
+
   const compactHead = el('div', { class: 'home-compact-head' },
-    el('div', {},
-      el('h1', {}, 'Your games'),
-      BROWSER ? el('span', { class: 'muted small' }, '🔒 Analysis runs on your device · never leaves your browser') : null),
-    demoSection ? el('button', {
-      class: 'btn soft small', type: 'button',
-      onclick: () => demoSection.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-    }, 'See demo examples ↓') : null);
+    demoSection ? el('div', { class: 'mode-switch', role: 'tablist', 'aria-label': 'Home section' }, viewGamesBtn, viewDemoBtn) : el('h1', {}, 'Your games'),
+    BROWSER ? el('span', { class: 'muted small compact-privacy' }, '🔒 Runs locally · your games never leave this browser') : null);
 
   const gamesCard = el('section', { class: 'card games-card' },
     el('div', { class: 'loader-head' },
       el('h2', {}, 'Review your own game'),
-      BROWSER ? el('span', { class: 'privacy-pill' }, '🔒 Stays on your device') : null),
+      BROWSER ? el('span', { class: 'privacy-pill' }, '🔒 In-browser · private') : null),
     SOURCES.length > 1 ? sourceTabs : null,
     accountPane,
     BROWSER ? pgnPane : null);
@@ -684,7 +706,7 @@ function buildDemoShowcase(demos, hooks) {
   const boardBox = el('div', { class: 'demo-board' }, boardHost);
   const playbackBar = el('div', { class: 'demo-playback', hidden: true });
   const legendEl = el('div', { class: 'legend demo-legend' });
-  const exploreLink = el('a', { class: 'btn soft small demo-explore-btn', href: `#/demo/${demos[0].id}` }, 'Explore on full board →');
+  const exploreLink = el('a', { class: 'btn primary small demo-explore-btn', href: `#/demo/${demos[0].id}` }, 'Open full board →');
   const takeawayBox = el('div', { class: 'demo-takeaway' });
   const optionsBox = el('div', { class: 'demo-options' });
   const stageFoot = el('div', { class: 'demo-stage-foot muted tiny' });
@@ -703,11 +725,12 @@ function buildDemoShowcase(demos, hooks) {
   function sizeDemoBoard() {
     if (!cg) return;
     const stage = boardBox.closest('.demo-stage');
-    const stagePad = stage ? parseFloat(getComputedStyle(stage).paddingLeft) * 2 : 28;
+    if (!stage || stage.offsetParent === null) return;
+    const stagePad = parseFloat(getComputedStyle(stage).paddingLeft) * 2 || 28;
     const colWidth = innerWidth <= 940
-      ? Math.min((stage?.clientWidth || innerWidth) - stagePad, innerWidth - 52)
-      : 376;
-    const target = Math.min(colWidth - 12, innerWidth <= 940 ? 352 : 368);
+      ? Math.min(stage.clientWidth - stagePad, innerWidth - 52)
+      : 356;
+    const target = Math.min(colWidth - 12, innerWidth <= 940 ? 344 : 348);
     const dpr = devicePixelRatio || 1;
     const px = Math.floor((Math.max(220, target) * dpr) / 8) * 8 / dpr;
     boardBox.style.width = `${px}px`;
@@ -910,25 +933,30 @@ function buildDemoShowcase(demos, hooks) {
   }
 
   sel = defaultSelFor(demos[0]);
-  const section = el('section', { class: 'demo-section', 'aria-label': 'Interactive examples' },
-    el('div', { class: 'section-head' },
-      el('span', { class: 'kicker' }, 'Interactive demo · 4 real positions · No wait'),
-      el('h2', {}, 'Where Stockfish misses the human move'),
-      el('p', { class: 'muted' }, 'Pick a club-level position, click any move to light up its arrow, and watch how real opponents respond.')),
+  const section = el('section', { class: 'demo-section demo-featured', 'aria-label': 'Interactive examples' },
+    el('div', { class: 'demo-head' },
+      el('div', { class: 'demo-head-text' },
+        el('span', { class: 'kicker' }, '✦ Interactive demo · 4 real positions'),
+        el('h2', {}, 'Where Stockfish misses the human move')),
+      exploreLink),
     tabs,
-    el('div', { class: 'card demo-stage' },
+    el('div', { class: 'demo-stage' },
       el('div', { class: 'demo-board-col' },
         metaBar,
         boardBox,
         playbackBar,
-        el('div', { class: 'demo-board-foot' }, legendEl, exploreLink)),
+        legendEl),
       el('div', { class: 'demo-detail-col' },
         takeawayBox,
         optionsBox,
         stageFoot)));
 
   hooks.setResize(sizeDemoBoard);
-  return { el: section, mount: () => { renderSituation(); requestAnimationFrame(sizeDemoBoard); } };
+  return {
+    el: section,
+    mount: () => { renderSituation(); requestAnimationFrame(sizeDemoBoard); },
+    resize: sizeDemoBoard,
+  };
 }
 
 function gameRow(g) {
