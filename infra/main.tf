@@ -30,6 +30,10 @@ locals {
   # AWS managed response headers policy "SecurityHeadersPolicy": HSTS, nosniff,
   # X-Frame-Options DENY, Referrer-Policy. The CSP is a <meta> tag of index.html.
   security_headers = "67f7725c-6f97-4210-82d7-5512b31e9d03"
+  # CloudFront does not auto-compress files over 10 MB; deploy.sh pre-gzips the 14 MB ORT WASM (~3.6 MB).
+  ort_wasm_key = "static/dist/ort/ort-wasm-simd-threaded.wasm"
+  ort_wasm_gz  = "${path.module}/../build/ort-wasm-simd-threaded.wasm.gz"
+  use_ort_gz   = fileexists(local.ort_wasm_gz)
 }
 
 resource "aws_s3_bucket" "site" {
@@ -45,12 +49,13 @@ resource "aws_s3_bucket_public_access_block" "site" {
 }
 
 resource "aws_s3_object" "site" {
-  for_each     = fileset(local.site_dir, "**")
-  bucket       = aws_s3_bucket.site.id
-  key          = each.value
-  source       = "${local.site_dir}/${each.value}"
-  etag         = filemd5("${local.site_dir}/${each.value}")
-  content_type = lookup(local.content_types, reverse(split(".", each.value))[0], "application/octet-stream")
+  for_each         = fileset(local.site_dir, "**")
+  bucket           = aws_s3_bucket.site.id
+  key              = each.value
+  source           = each.value == local.ort_wasm_key && local.use_ort_gz ? local.ort_wasm_gz : "${local.site_dir}/${each.value}"
+  etag             = filemd5(each.value == local.ort_wasm_key && local.use_ort_gz ? local.ort_wasm_gz : "${local.site_dir}/${each.value}")
+  content_type     = lookup(local.content_types, reverse(split(".", each.value))[0], "application/octet-stream")
+  content_encoding = each.value == local.ort_wasm_key && local.use_ort_gz ? "gzip" : null
   # File names carry no hash: browsers revalidate the page and its code on every load (a
   # 304 is a few bytes), so a reload right after a deploy gets it; deploy.sh also invalidates.
   cache_control = contains(local.long_cache, reverse(split(".", each.value))[0]) ? "public, max-age=604800" : "no-cache"

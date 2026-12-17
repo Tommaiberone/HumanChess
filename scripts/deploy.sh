@@ -21,6 +21,9 @@ pnpm run build
 LLM_URL="${SMARTCHESS_LLM_URL:-$(terraform -chdir=infra/app output -raw llm_url 2>/dev/null || true)}"
 STATS_URL="${SMARTCHESS_STATS_URL:-$(terraform -chdir=infra/app output -raw stats_url 2>/dev/null || true)}"
 uv run smartchess export --out site --llm-url "$LLM_URL" --stats-url "$STATS_URL"
+# CloudFront skips auto-compression above 10 MB; pre-gzip the 14 MB ORT WASM (~3.6 MB) for S3.
+mkdir -p build
+uv run --no-project python -c "import gzip, pathlib; data = pathlib.Path('site/static/dist/ort/ort-wasm-simd-threaded.wasm').read_bytes(); pathlib.Path('build/ort-wasm-simd-threaded.wasm.gz').write_bytes(gzip.compress(data, compresslevel=9, mtime=0))"
 terraform -chdir=infra init -input=false >/dev/null
 terraform -chdir=infra apply -input=false "$@"
 

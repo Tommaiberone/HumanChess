@@ -15,9 +15,10 @@ const transport = {
 
 let engine = null;
 
-async function init({ model, ortBase, stockfish, settings }) {
+async function init({ model, wasmBinary, ortBase, stockfish, settings }) {
   ort.env.wasm.wasmPaths = ortBase;
   ort.env.wasm.numThreads = 1; // the page is not cross-origin isolated, and one core per worker is the plan
+  if (wasmBinary) ort.env.wasm.wasmBinary = wasmBinary;
   const maia = await Maia.create(ort, new Uint8Array(model));
   const sf = new Stockfish(transport, stockfish);
   await sf.init();

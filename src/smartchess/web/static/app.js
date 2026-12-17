@@ -321,7 +321,10 @@ function renderAbout() {
   const clear = async () => {
     if (!confirm('Delete the reviews and games saved in this browser?')) return;
     try { localStorage.clear(); } catch { /* blocked */ }
-    try { indexedDB.deleteDatabase('smartchess'); await caches.delete('smartchess-models-v1'); } catch { /* nothing saved */ }
+    try {
+      indexedDB.deleteDatabase('smartchess');
+      for (const k of await caches.keys()) if (k.startsWith('smartchess-models')) await caches.delete(k);
+    } catch { /* nothing saved */ }
     location.hash = '#/';
     location.reload();
   };
@@ -337,7 +340,7 @@ function renderAbout() {
     section('Privacy',
       el('p', {}, 'There is no account, no cookie and nothing stored on your device to recognise you. The analysis runs on your device, in your browser: your games are downloaded from Chess.com or Lichess by your own browser and are never sent to this site or anywhere else.'),
       STATS_URL ? el('p', {}, 'To know whether the site works for people, it counts visits anonymously: a fixed list of totals such as the page opened, the kind of device (phone, tablet or desktop), the browser language, a coarse origin (for example "reddit"), whether a review finished and about how long it took, and the kind of error. Never your name, your games or any text you type. To count a visitor once a day, a code made from your IP address and browser, mixed with the date and a secret, is kept for 48 hours and then deleted; the address itself is not stored, and the code cannot be linked from one day to the next. Nothing is sent if your browser asks not to be tracked (Do Not Track or Global Privacy Control).') : null,
-      el('p', {}, 'Reviews are saved only in this browser, so you do not wait twice. The first visit downloads about 37 MB of engine files, which are then cached.'),
+      el('p', {}, 'Reviews are saved only in this browser, so you do not wait twice. The first visit downloads about 26 MB of engine files, which are then cached.'),
       LLM_URL ? el('p', {}, 'The one exception is optional: if you press "rewrite with AI" under a review, the facts of each key moment (the position, the moves, the evaluations; no names, no account) are sent to a small proxy of this site and from there to Groq, which writes the explanations in prose. Nothing is sent unless you press it.') : null,
       el('button', { class: 'btn small', onclick: clear }, 'Delete everything saved in this browser')),
     section('Open source',
@@ -430,7 +433,7 @@ async function renderHome() {
   const form = el('form', { class: 'user-form', onsubmit: e => { e.preventDefault(); load(true); } },
     el('div', { class: 'input-wrap' }, input, clearBtn), submitBtn);
   const hint = el('p', { class: 'muted small loader-hint' },
-    BROWSER ? 'No account, no cookies. First analysis caches ~37 MB once (~1–2 min per game).' : 'Enter your Chess.com username to browse recent games.');
+    BROWSER ? 'No account, no cookies. First analysis caches ~26 MB once (~1–2 min per game).' : 'Enter your Chess.com username to browse recent games.');
   const toolbar = el('div', { class: 'games-toolbar', hidden: true });
   const chips = el('div', { class: 'chips' });
   const countEl = el('span', { class: 'muted small games-count' });
@@ -1866,8 +1869,13 @@ function progressBar(fraction, message) {
 function reviewProgress() {
   const job = S.job;
   if (job?.status === 'error') {
-    return [coachHead('Something went wrong'), el('p', { class: 'error' }, job.error || 'Error'),
-      el('button', { class: 'btn', onclick: route }, 'Retry')];
+    const netErr = failKind(job.error || '') === 'net';
+    return [
+      coachHead('Something went wrong'),
+      el('p', { class: 'error' }, job.error || 'Error'),
+      netErr ? el('p', { class: 'muted small' }, 'On mobile or an unstable connection, Retry resumes where the download stopped. If you opened this inside an app (like LinkedIn), opening the link in Safari or Chrome also helps.') : null,
+      el('button', { class: 'btn', onclick: route }, 'Retry'),
+    ];
   }
   const msg = job?.message || 'Queued';
   const f = job?.fraction || 0;
@@ -1890,7 +1898,7 @@ function reviewProgress() {
     el('ol', { class: 'steps' }, ...steps.map((s, i) =>
       el('li', { class: i < stage ? 'done' : i === stage ? 'now' : '' }, el('span', { class: 'step-dot' }, i < stage ? '✓' : i + 1), s))),
     progressBar(f, msg),
-    BROWSER && stage < 0 ? el('p', { class: 'muted small' }, 'First visit caches ~37 MB of engine files once.') : null,
+    BROWSER && stage < 0 ? el('p', { class: 'muted small' }, 'First visit caches ~26 MB of engine files once (resumable on flaky connections).') : null,
     el('div', { class: 'progress-actions' },
       el('p', { class: 'muted small' }, 'Meanwhile you can step through the moves on the board.'),
       cancelBtn),
