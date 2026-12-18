@@ -32,7 +32,7 @@ def request(names, origin="https://site.example", method="POST", ip="1.2.3.4", a
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    monkeypatch.setenv("ALLOWED_ORIGIN", "https://site.example")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://site.example,https://old.example")
     monkeypatch.setenv("SMARTCHESS_TABLE", "t")
     monkeypatch.setenv("STATS_SALT", "pepper")
     monkeypatch.setenv("STATS_CAMPAIGNS", "chess,hn")
@@ -81,6 +81,7 @@ def test_malformed_requests_are_rejected(body, status):
 
 def test_origin_and_method_are_checked():
     assert handler(request(["view"], origin="https://evil.example"), None)["statusCode"] == 403
+    assert handler(request(["view"], origin="https://old.example"), None)["statusCode"] == 204
     assert handler(request(["view"], method="GET"), None)["statusCode"] == 405
 
 

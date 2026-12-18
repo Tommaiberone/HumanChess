@@ -1,5 +1,5 @@
 output "url" {
-  value = "https://${aws_cloudfront_distribution.site.domain_name}/"
+  value = "https://${var.domain}/"
 }
 
 output "distribution_id" {
@@ -8,4 +8,12 @@ output "distribution_id" {
 
 output "bucket" {
   value = aws_s3_bucket.site.id
+}
+
+output "dns_records" {
+  description = "CNAME records the domain needs on Cloudflare, all \"DNS only\" (not proxied)."
+  value = merge(
+    { for o in aws_acm_certificate.site.domain_validation_options : o.resource_record_name => o.resource_record_value },
+    { (var.domain) = aws_cloudfront_distribution.site.domain_name, "www.${var.domain}" = aws_cloudfront_distribution.site.domain_name },
+  )
 }

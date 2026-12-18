@@ -252,7 +252,7 @@ resource "aws_lambda_function" "llm" {
     variables = {
       SMARTCHESS_TABLE = aws_dynamodb_table.data.name
       GROQ_API_KEY     = var.groq_api_key
-      ALLOWED_ORIGIN   = var.site_origin
+      ALLOWED_ORIGINS  = join(",", var.site_origins)
       LLM_SALT         = random_password.llm_salt.result
       LLM_PER_IP_HOUR  = var.llm_per_ip_hour
       LLM_PER_DAY      = var.llm_per_day
@@ -267,7 +267,7 @@ resource "aws_lambda_function_url" "llm" {
   authorization_type = "NONE"
 
   cors {
-    allow_origins = [var.site_origin]
+    allow_origins = var.site_origins
     allow_methods = ["POST"]
     allow_headers = ["content-type"]
     max_age       = 3600
@@ -331,7 +331,7 @@ resource "aws_lambda_function" "stats" {
   environment {
     variables = {
       SMARTCHESS_TABLE = aws_dynamodb_table.data.name
-      ALLOWED_ORIGIN   = var.site_origin
+      ALLOWED_ORIGINS  = join(",", var.site_origins)
       STATS_SALT       = random_password.stats_salt.result
       STATS_CAMPAIGNS  = var.stats_campaigns
     }
@@ -345,7 +345,7 @@ resource "aws_lambda_function_url" "stats" {
   authorization_type = "NONE"
 
   cors {
-    allow_origins = [var.site_origin]
+    allow_origins = var.site_origins
     allow_methods = ["POST"]
     allow_headers = ["content-type"]
     max_age       = 3600

@@ -408,8 +408,8 @@ def handle(event: dict) -> dict:
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     if http.get("method") != "POST":
         raise Rejected(405, "POST only")
-    allowed = os.environ.get("ALLOWED_ORIGIN", "")
-    if allowed and headers.get("origin") != allowed:
+    allowed = os.environ.get("ALLOWED_ORIGINS", "")  # comma-separated
+    if allowed and headers.get("origin") not in allowed.split(","):
         raise Rejected(403, "Not allowed from this origin")
     raw = event.get("body") or ""
     if event.get("isBase64Encoded"):

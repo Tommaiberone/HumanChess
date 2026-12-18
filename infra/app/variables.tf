@@ -64,10 +64,10 @@ variable "write_capacity" {
   default = 10 # the rate-limit counters and the anonymous visit counters (the free tier allows 25 per account)
 }
 
-variable "site_origin" {
-  description = "Origin of the public site (https://host, no path): the only page allowed to call the explanation proxy."
-  type        = string
-  default     = "https://d10viis4vhdzq8.cloudfront.net"
+variable "site_origins" {
+  description = "Origins of the public site (https://host, no path): the only pages allowed to call the explanation proxy and the counters."
+  type        = list(string)
+  default     = ["https://humanchess.app", "https://www.humanchess.app", "https://d10viis4vhdzq8.cloudfront.net"]
 }
 
 variable "llm_per_ip_hour" {

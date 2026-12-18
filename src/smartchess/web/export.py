@@ -22,8 +22,8 @@ MODE_META = '<meta name="smartchess-mode" content="browser">'
 # 'wasm-unsafe-eval' lets WebAssembly compile.
 
 
-def head_meta(llm_url: str = "", build: str = "", stats_url: str = "") -> str:
-    """The <meta> tags of the public index: mode, CSP, referrer, the build, and the explanation proxy and counters if any."""
+def head_meta(llm_url: str = "", build: str = "", stats_url: str = "", site_url: str = "") -> str:
+    """The <head> tags of the public index: mode, CSP, referrer, the build, and the explanation proxy, counters and main address if any."""
     connect = "'self' https://api.chess.com https://lichess.org"
     extra = ""
     if llm_url:
@@ -34,6 +34,8 @@ def head_meta(llm_url: str = "", build: str = "", stats_url: str = "") -> str:
         extra += f'\n  <meta name="smartchess-stats" content="{stats_url}">'
     if build:
         extra += f'\n  <meta name="smartchess-build" content="{build}">'
+    if site_url:  # the site answers on more than one address: search engines should list this one
+        extra += f'\n  <link rel="canonical" href="{site_url}">'
     csp = (
         f"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
         f"img-src 'self' data:; font-src 'self'; connect-src {connect}; "
@@ -51,7 +53,8 @@ def demos(static_dir: Path = STATIC_DIR) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_url: str = "") -> list[str]:
+def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_url: str = "",
+                site_url: str = "") -> list[str]:
     """Write the site to `out` and return the ids of its demo situations."""
     if not (STATIC_DIR / "dist" / "backend.js").exists():
         raise SystemExit("The browser bundles are missing: run `pnpm install && pnpm run build` first")
@@ -61,7 +64,7 @@ def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_ur
     shown = demos(STATIC_DIR)
 
     index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    meta = head_meta(llm_url, build_id(out / "static", index), stats_url)
+    meta = head_meta(llm_url, build_id(out / "static", index), stats_url, site_url)
     index = index.replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n  {meta}', 1)
     (out / "index.html").write_text(index, encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")  # GitHub Pages: serve every file as it is

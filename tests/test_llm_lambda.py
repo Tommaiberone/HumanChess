@@ -33,7 +33,7 @@ DRAFTS = {"best": "Line: 1. Nf3", "simple": "Easy.", "tricky": "Tricky."}
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    monkeypatch.setenv("ALLOWED_ORIGIN", "https://site.example")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://site.example,https://old.example")
     monkeypatch.setenv("LLM_SALT", "test-salt")
     monkeypatch.setattr(llm_lambda, "_count", lambda key, ttl: 1)
     monkeypatch.setattr(llm_lambda, "explain", lambda f, d, max_wait: ({"summary": "s", "best": "b", "simple": "x", "tricky": "t"}, "model-x"))
@@ -92,6 +92,8 @@ def test_client_draft_prose_is_never_forwarded_to_llm(monkeypatch):
 def test_origin_method_size_and_json_are_checked():
     ok = {"facts": facts(), "drafts": DRAFTS}
     assert handler(request(ok, origin="https://evil.example"), None)["statusCode"] == 403
+    assert handler(request(ok, origin="https://site.example,https://old.example"), None)["statusCode"] == 403
+    assert handler(request("{not json", origin="https://old.example"), None)["statusCode"] == 400  # past the origin check
     assert handler(request(ok, method="GET"), None)["statusCode"] == 405
     assert handler(request("x" * 50_000), None)["statusCode"] == 413
     assert handler(request("{not json"), None)["statusCode"] == 400

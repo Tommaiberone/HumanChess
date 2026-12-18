@@ -21,3 +21,9 @@ variable "password" {
   default     = ""
   sensitive   = true
 }
+
+variable "domain" {
+  description = "Public address of the site. Its DNS is on Cloudflare and is not managed here: see the `dns_records` output."
+  type        = string
+  default     = "humanchess.app"
+}

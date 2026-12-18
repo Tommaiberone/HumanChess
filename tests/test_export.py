@@ -12,6 +12,8 @@ def test_the_public_index_has_mode_csp_and_optional_proxy():
     with_stats = head_meta(stats_url="https://def.lambda-url.eu-west-1.on.aws/")
     assert 'name="smartchess-stats" content="https://def.lambda-url.eu-west-1.on.aws/"' in with_stats
     assert "https://lichess.org https://def.lambda-url.eu-west-1.on.aws;" in with_stats
+    assert "canonical" not in plain
+    assert '<link rel="canonical" href="https://site.example/">' in head_meta(site_url="https://site.example/")
     assert "smartchess-build" not in plain
     assert '<meta name="smartchess-build" content="1a2b3c4d">' in head_meta(build="1a2b3c4d")
 

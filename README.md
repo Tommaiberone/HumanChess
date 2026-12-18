@@ -2,7 +2,7 @@
 
 *Formerly SmartChess: the Python package, the `smartchess` command and the AWS resources keep that name.*
 
-**Try it live:** https://d10viis4vhdzq8.cloudfront.net/ — runs entirely in your browser, no account, no cookies, and includes an interactive 4-position demo.
+**Try it live:** https://humanchess.app/ — runs entirely in your browser, no account, no cookies, and includes an interactive 4-position demo.
 
 Human-aware chess game review. For each critical position of your game it shows three moves:
 
@@ -84,7 +84,7 @@ On a phone the review is a single screen laid out like the chess apps: the board
 
 **Explanation proxy** (`src/smartchess/web/llm_lambda.py`, `infra/app/`, free tier): a Lambda with a function URL whose CORS allows only the site. It validates every field against a strict schema allowlist (fixed keys, SAN/UCI/FEN/eval formats), regenerates the template drafts server-side from the validated facts (never forwarding client prose to the LLM), limits each visitor (salted IP hash, 40 requests per hour) and the whole site (1,500 per day) with DynamoDB counters, and keeps the Groq key in its environment. `smartchess.llm` rejects any answer that mentions a move not in the facts, and past a limit or an error the site keeps its template text. Apply it with `bash scripts/deploy_app.sh -auto-approve`; `scripts/deploy.sh` then reads its URL (`terraform -chdir=infra/app output -raw llm_url`) and adds it to the site's CSP.
 
-Deploy with `bash scripts/deploy.sh -auto-approve` (private S3 bucket behind CloudFront, `infra/`). Set `TF_VAR_password` to keep the site behind basic auth until it is public. The footer links to the source code, as the AGPL requires for a service built on Maia-3.
+Deploy with `bash scripts/deploy.sh -auto-approve` (private S3 bucket behind CloudFront, `infra/`). The address is `domain` in `infra/variables.tf`; its DNS is on Cloudflare, with the records of `terraform -chdir=infra output dns_records` set to "DNS only". Set `TF_VAR_password` to keep the site behind basic auth until it is public. The footer links to the source code, as the AGPL requires for a service built on Maia-3.
 
 ## Private server mode: AWS Lambda
 

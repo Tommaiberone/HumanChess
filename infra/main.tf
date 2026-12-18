@@ -90,12 +90,30 @@ resource "aws_cloudfront_function" "basic_auth" {
   code    = templatefile("${path.module}/basic_auth.js", { credential = base64encode("smartchess:${var.password}") })
 }
 
+# Free public certificate. The wildcard covers www and shares its validation record with the
+# bare domain, so the DNS needs one record for it; keep that record, renewals use it too.
+resource "aws_acm_certificate" "site" {
+  provider                  = aws.us_east_1
+  domain_name               = var.domain
+  subject_alternative_names = ["*.${var.domain}"]
+  validation_method         = "DNS"
+
+  lifecycle { create_before_destroy = true }
+}
+
+resource "aws_acm_certificate_validation" "site" {
+  provider        = aws.us_east_1
+  certificate_arn = aws_acm_certificate.site.arn
+}
+
 resource "aws_cloudfront_distribution" "site" {
   enabled             = true
   comment             = "smartchess showcase"
   default_root_object = "index.html"
   price_class         = "PriceClass_100"
   http_version        = "http2and3"
+  # The cloudfront.net address keeps working: the reviews saved there live in the visitors' browsers.
+  aliases = [var.domain, "www.${var.domain}"]
 
   origin {
     origin_id                = "site"
@@ -126,6 +144,8 @@ resource "aws_cloudfront_distribution" "site" {
   }
 
   viewer_certificate {
-    cloudfront_default_certificate = true
+    acm_certificate_arn      = aws_acm_certificate_validation.site.certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
   }
 }

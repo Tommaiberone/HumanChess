@@ -20,7 +20,8 @@ pnpm run build
 # The explanation proxy (infra/app) is optional: without it the site keeps the template explanations.
 LLM_URL="${SMARTCHESS_LLM_URL:-$(terraform -chdir=infra/app output -raw llm_url 2>/dev/null || true)}"
 STATS_URL="${SMARTCHESS_STATS_URL:-$(terraform -chdir=infra/app output -raw stats_url 2>/dev/null || true)}"
-uv run smartchess export --out site --llm-url "$LLM_URL" --stats-url "$STATS_URL"
+SITE_URL="${SMARTCHESS_SITE_URL:-$(terraform -chdir=infra output -raw url 2>/dev/null || true)}"
+uv run smartchess export --out site --llm-url "$LLM_URL" --stats-url "$STATS_URL" --site-url "$SITE_URL"
 # CloudFront skips auto-compression above 10 MB; pre-gzip the 14 MB ORT WASM (~3.6 MB) for S3.
 mkdir -p build
 uv run --no-project python -c "import gzip, pathlib; data = pathlib.Path('site/static/dist/ort/ort-wasm-simd-threaded.wasm').read_bytes(); pathlib.Path('build/ort-wasm-simd-threaded.wasm.gz').write_bytes(gzip.compress(data, compresslevel=9, mtime=0))"
