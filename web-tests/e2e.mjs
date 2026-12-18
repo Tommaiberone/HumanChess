@@ -1,6 +1,7 @@
 // End-to-end check in a real browser: serves the exported site, opens it, reviews a pasted
 // game with the workers and WebAssembly, and reports what the page printed.
 // Usage: node web-tests/e2e.mjs [GAME_ID] [CHROMIUM_PATH]   (pnpm run build && smartchess export first)
+//        QUICK=1 node web-tests/e2e.mjs - /usr/bin/google-chrome   (only the pages that need no engines)
 
 import { createServer } from 'node:http';
 import { createReadStream, readFileSync, statSync } from 'node:fs';
@@ -68,6 +69,15 @@ await page.getByRole('button', { name: /Next example/ }).first().click();
 await page.waitForSelector('.review.demo-review .options', { timeout: 15000 });
 await page.locator('.side-top .back').click();
 await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
+
+// QUICK=1 stops here: home, example positions and demo explorer, with no engines, saved games or other sites (GitHub runs this).
+if (process.env.QUICK) {
+  const broken = problems.filter(p => /^(pageerror|http|requestfailed)/.test(p));
+  console.log(broken.length ? `quick check failed: ${broken.slice(0, 10).join(' | ')}` : 'quick check passed');
+  await browser.close();
+  server.close();
+  process.exit(broken.length ? 1 : 0);
+}
 
 // Games come straight from Chess.com and Lichess (CORS), under the page's CSP.
 async function loadList(source, user) {
