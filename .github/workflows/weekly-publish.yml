@@ -66,15 +66,8 @@ jobs:
       - run: pnpm run build
       # exported without the counters: this visit must not be counted
       - run: uv run --no-sync smartchess export --out site
-      - name: Open the page in a browser
-        run: |
-          set -euo pipefail
-          URL=http://localhost:8000/
-          python3 -m http.server -d site 8000 > /dev/null 2>&1 &
-          curl -fsS -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "$URL"
-          google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=20000 --dump-dom "$URL" > "$RUNNER_TEMP/dom.html"
-          grep -q 'id="app"' "$RUNNER_TEMP/dom.html"
-          if grep -q 'id="app"></main>' "$RUNNER_TEMP/dom.html"; then echo "::error::the app did not start"; exit 1; fi
+      - name: Open the home page and the examples in a browser
+        run: QUICK=1 timeout 180 node web-tests/e2e.mjs - "$(command -v google-chrome)"
 
   publish:
     needs: check
@@ -141,3 +134,5 @@ jobs:
           gh workflow run deploy.yml --ref main
           echo "::error::Published and then reverted: the deploy or the live check failed."
           exit 1
+      - name: Remove the merged branch
+        run: git push --force-with-lease="refs/heads/$BRANCH:$GITHUB_SHA" origin ":refs/heads/$BRANCH" || true
