@@ -13,7 +13,8 @@ output "bucket" {
 output "dns_records" {
   description = "CNAME records the domain needs on Cloudflare, all \"DNS only\" (not proxied)."
   value = merge(
-    { for o in aws_acm_certificate.site.domain_validation_options : o.resource_record_name => o.resource_record_value },
+    # the domain and its wildcard share one record
+    { for name, values in { for o in aws_acm_certificate.site.domain_validation_options : o.resource_record_name => o.resource_record_value... } : name => values[0] },
     { (var.domain) = aws_cloudfront_distribution.site.domain_name, "www.${var.domain}" = aws_cloudfront_distribution.site.domain_name },
   )
 }
