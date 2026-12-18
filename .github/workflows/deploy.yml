@@ -1,0 +1,82 @@
+# Publishes the static site from main: the same export as scripts/deploy.sh, without the engines and
+# the Maia model, which are already there and change only with that script. No stored keys.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/smartchess/**', 'scripts/build_web.mjs', '.github/workflows/deploy.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  site:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SITE: https://humanchess.app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: uv sync --python 3.12
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: uv run --no-sync smartchess export --out site --llm-url "$LLM_URL" --stats-url "$STATS_URL" --site-url "$SITE/"
+        env:
+          LLM_URL: ${{ vars.LLM_URL }}
+          STATS_URL: ${{ vars.STATS_URL }}
+      - name: The engines online must be the ones of this commit
+        run: |
+          set -euo pipefail
+          test -n "${{ vars.STATS_URL }}" && test -n "${{ vars.LLM_URL }}"
+          for f in ort/ort-wasm-simd-threaded.mjs ort/ort-wasm-simd-threaded.wasm stockfish/stockfish-19-lite-single.js stockfish/stockfish-19-lite-single.wasm; do
+            curl -fsS --compressed --retry 5 --retry-all-errors "$SITE/static/dist/$f" | cmp - "site/static/dist/$f" || { echo "::error::$f differs: publish with scripts/deploy.sh"; exit 1; }
+          done
+          curl -fsSI --retry 5 --retry-all-errors "$SITE/static/dist/models/maia3-5m.onnx" > /dev/null
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PUBLISHER_ROLE }}
+          aws-region: eu-west-1
+      - name: Upload, the pages last
+        env:
+          BUCKET: ${{ vars.SITE_BUCKET }}
+          DISTRIBUTION: ${{ vars.SITE_DISTRIBUTION }}
+        run: |
+          set -euo pipefail
+          rm -rf site/static/dist/{ort,stockfish,models}
+          up() { # extension, content type, cache
+            if [ -n "$(find site -name "*.$1" -print -quit)" ]; then
+              aws s3 cp site "s3://$BUCKET" --recursive --exclude '*' --include "*.$1" --content-type "$2" --cache-control "$3" --only-show-errors
+            fi
+          }
+          up woff2 font/woff2 'public, max-age=604800'
+          up js 'text/javascript; charset=utf-8' no-cache
+          up css 'text/css; charset=utf-8' no-cache
+          up json 'application/json; charset=utf-8' no-cache
+          up webmanifest application/manifest+json no-cache
+          up svg image/svg+xml no-cache
+          up png image/png no-cache
+          up jpg image/jpeg no-cache
+          up ico image/x-icon no-cache
+          up txt 'text/plain; charset=utf-8' no-cache
+          up xml 'application/xml; charset=utf-8' no-cache
+          up html 'text/html; charset=utf-8' no-cache
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths '/*' --query Invalidation.Id --output text > invalidation
+          BUILD=$(grep -oE 'name="smartchess-build" content="[0-9a-f]+"' site/index.html)
+          for _ in $(seq 40); do curl -fsS "$SITE/" | grep -qF "$BUILD" && exit 0; sleep 5; done
+          echo "::error::the new version is not online after the upload"; exit 1

@@ -1,0 +1,143 @@
+# Publishes finished weekly work without a person: it starts only when the last commit message contains [publish].
+name: weekly publish
+
+on:
+  push:
+    branches: ['routine/growth-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly publish
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: contains(github.event.head_commit.message, '[publish]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      base: ${{ steps.merge.outputs.base }}
+      deploy: ${{ steps.merge.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge with the current main
+        id: merge
+        run: |
+          set -euo pipefail
+          git config user.name 'routine-check'
+          git config user.email 'routine-check@users.noreply.github.com'
+          BASE=$(git rev-parse origin/main)
+          git checkout -q --detach "$BASE"
+          git merge --no-ff --no-edit "$GITHUB_SHA"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed"
+          if grep -qv '^docs/' "$RUNNER_TEMP/changed"; then echo "deploy=true"; else echo "deploy=false"; fi >> "$GITHUB_OUTPUT"
+      - name: Refuse what needs a person
+        env:
+          BASE: ${{ steps.merge.outputs.base }}
+        run: |
+          set -euo pipefail
+          STOP=0
+          refuse() { echo "::error::$1"; STOP=1; }
+          # dependencies, engines, infrastructure and the two Lambdas need a deploy this workflow cannot do
+          PROTECTED='^\.github/|^infra/|^(CLAUDE\.md|LICENSE|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|pyproject\.toml|uv\.lock)$|^scripts/(deploy|build_lambda|build_web|export_)|_lambda\.py$|(^|/)\.env'
+          FOUND=$(grep -E "$PROTECTED" "$RUNNER_TEMP/changed" || true)
+          [ -z "$FOUND" ] || refuse "Protected files changed: $(echo $FOUND)"
+          DELETED=$(git diff --name-only --diff-filter=D "$BASE" HEAD -- tests web-tests)
+          [ -z "$DELETED" ] || refuse "Tests deleted: $(echo $DELETED)"
+          exit $STOP
+      - uses: astral-sh/setup-uv@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: uv sync --python 3.12
+      - run: pnpm install --frozen-lockfile
+      - run: uv run --no-sync python -m pytest -q
+      - run: pnpm test
+      - run: pnpm run build
+      # exported without the counters: this visit must not be counted
+      - run: uv run --no-sync smartchess export --out site
+      - name: Open the page in a browser
+        run: |
+          set -euo pipefail
+          URL=http://localhost:8000/
+          python3 -m http.server -d site 8000 > /dev/null 2>&1 &
+          curl -fsS -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "$URL"
+          google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=20000 --dump-dom "$URL" > "$RUNNER_TEMP/dom.html"
+          grep -q 'id="app"' "$RUNNER_TEMP/dom.html"
+          if grep -q 'id="app"></main>' "$RUNNER_TEMP/dom.html"; then echo "::error::the app did not start"; exit 1; fi
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE: ${{ needs.check.outputs.base }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The push fails if main moved after the check: nothing untested goes out.
+      - name: Merge into main
+        id: merged
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -q -B main "$BASE"
+          git merge --no-ff "$GITHUB_SHA" -m "Merge $BRANCH: weekly work, checks passed"
+          git push origin main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # A push made with this token starts no other workflow, so the deploy is asked for.
+      - name: Deploy
+        id: deploy
+        if: needs.check.outputs.deploy == 'true'
+        continue-on-error: true
+        env:
+          SHA: ${{ steps.merged.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh workflow run deploy.yml --ref main
+          RUN=
+          for _ in $(seq 30); do
+            RUN=$(gh run list --workflow deploy.yml --event workflow_dispatch --limit 5 --json databaseId,headSha -q "[.[]|select(.headSha==\"$SHA\")][0].databaseId")
+            [ -z "$RUN" ] || break
+            sleep 4
+          done
+          gh run watch "$RUN" --exit-status --interval 15 > /dev/null
+      - name: Check the live site
+        id: live
+        if: needs.check.outputs.deploy == 'true' && steps.deploy.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          get() { curl -fsS --retry 5 --retry-delay 6 --retry-all-errors "$1"; }
+          SITE=https://humanchess.app
+          get "$SITE/" | grep -q 'name="smartchess-build"'
+          for p in app.js style.css dist/backend.js dist/analysis.worker.js demos.json; do get "$SITE/static/$p" > /dev/null; done
+      - name: Take it back if the site is not well
+        if: needs.check.outputs.deploy == 'true' && (steps.deploy.outcome != 'success' || steps.live.outcome != 'success')
+        env:
+          MERGED: ${{ steps.merged.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git pull --ff-only origin main
+          git revert -m 1 --no-edit "$MERGED"
+          git push origin main
+          gh workflow run deploy.yml --ref main
+          echo "::error::Published and then reverted: the deploy or the live check failed."
+          exit 1

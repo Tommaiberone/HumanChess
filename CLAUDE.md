@@ -10,6 +10,8 @@ When a change is done and its checks pass, always commit it and deploy it, witho
 
 - **Commit** on `main` (as the history does), only the files of the change; do not push unless asked.
 - **Deploy the public site** (S3 + CloudFront, analysis in the visitor's browser): `bash scripts/deploy.sh -auto-approve`
+  - `git pull` first: pushes to `main` publish the same site by themselves (`.github/workflows/deploy.yml`), and so does the weekly routine (`weekly-publish.yml`: only a `routine/growth-*` commit with `[publish]`, after the checks). An old checkout would put an old version back online.
+  - Only `scripts/deploy.sh` can change the engines, the Maia model and anything in `infra/`.
 - **Deploy the explanation proxy** too when `src/smartchess/web/llm_lambda.py` or `infra/app/` changed: `bash scripts/deploy_app.sh -auto-approve`, then `scripts/deploy.sh` again so the site gets its URL.
 
 ## Checks before committing
