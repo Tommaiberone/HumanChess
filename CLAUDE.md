@@ -1,22 +1,56 @@
 # HumanChess
 
+@REGOLE-COMUNI.md
+
+Free chess game review at https://humanchess.app/: for each critical position, the best, the simplest and the
+trickiest move. The analysis runs in the visitor's browser. This repository is public (AGPL-3.0): no private links,
+real usernames or personal data in any file.
+
 ## Package manager: pnpm, never npm
 
-Always use `pnpm` for the JavaScript side (`pnpm install`, `pnpm run build`, `pnpm test`), never `npm` or `npx`. The lockfile is `pnpm-lock.yaml`; build scripts are allowed in `pnpm-workspace.yaml` (`allowBuilds`).
+Always use `pnpm` for the JavaScript side (`pnpm install`, `pnpm run build`, `pnpm test`), never `npm` or `npx`. The
+lockfile is `pnpm-lock.yaml`; build scripts are allowed in `pnpm-workspace.yaml` (`allowBuilds`).
 
-## After every change: commit and deploy
+## Commands
 
-When a change is done and its checks pass, always commit it and deploy it, without asking first.
+- Single check, before every commit and in the automatic publishing: `bash scripts/controlla.sh` (Python tests, the
+  JavaScript port against the Python fixtures, build, export, home page and examples in a real browser).
+- Also after a frontend change: `node web-tests/stats.mjs` (what the anonymous counters send) and `pnpm run fit` for
+  anything that shows on a phone.
 
-- **Commit** on `main` (as the history does), only the files of the change; do not push unless asked.
-- **Deploy the public site** (S3 + CloudFront, analysis in the visitor's browser): `bash scripts/deploy.sh -auto-approve`
-  - `git pull` first: pushes to `main` publish the same site by themselves (`.github/workflows/deploy.yml`), and so does the weekly routine (`weekly-publish.yml`: only a `routine/growth-*` commit with `[publish]`, after the checks). An old checkout would put an old version back online.
-  - Only `scripts/deploy.sh` can change the engines, the Maia model and anything in `infra/`.
-- **Deploy the explanation proxy** too when `src/smartchess/web/llm_lambda.py` or `infra/app/` changed: `bash scripts/deploy_app.sh -auto-approve`, then `scripts/deploy.sh` again so the site gets its URL.
+## After every change (session with the user)
 
-## Checks before committing
+As REGOLE-COMUNI says: commit on `main` and push. A push that touches `src/smartchess/**` publishes the site by itself
+(`.github/workflows/deploy.yml`).
 
-- `pnpm test` (the JavaScript port against the Python fixtures) and `uv run --no-sync pytest -q`
-- After a frontend change: `pnpm run build && uv run --no-sync smartchess export --out site --stats-url https://example.lambda-url.eu-west-1.on.aws/`, then `node web-tests/e2e.mjs`, `node web-tests/stats.mjs` (what the anonymous counters send) and `pnpm run fit` for anything that shows on a phone.
-- The counters have a closed list in `src/smartchess/web/stats_lambda.py`: a new `track('...')` in the frontend needs its name there (a test checks it), and the About page's privacy text must stay true.
-- Deploy the counters Lambda like the proxy: it is in `infra/app`, so `bash scripts/deploy_app.sh -auto-approve` then `scripts/deploy.sh`. Read the numbers with `uv run --no-project --with boto3 python scripts/stats.py`.
+- Only `scripts/deploy.sh` can change the engines, the Maia model and anything in `infra/`. `git pull` first, then
+  `bash scripts/deploy.sh plan`; if the plan touches only what the change justifies, `bash scripts/deploy.sh apply`,
+  otherwise stop and ask.
+- The explanation proxy and the counters Lambda live in `infra/app`: when `src/smartchess/web/*_lambda.py` or
+  `infra/app/` changed, `bash scripts/deploy_app.sh plan` and `apply` the same way, then `scripts/deploy.sh` again so
+  the site gets its URLs.
+
+## Counters and privacy
+
+- The counters have a closed list in `src/smartchess/web/stats_lambda.py`: a new `track('...')` in the frontend needs
+  its name there (a test checks it), and the About page's privacy text must stay true.
+- Read the numbers with `uv run --no-project --with boto3 python scripts/stats.py`.
+
+## Where things are
+
+- Weekly run log: docs/growth-log.md (in English).
+
+## Weekly run areas
+
+sharing, discovery (search engines, link previews), first minute (understand and try at once), reliability (failing
+or slow reviews, phones), content (demo positions, explanations).
+
+## Protected
+
+Besides what REGOLE-COMUNI lists, only a person changes `infra/`, `LICENSE`, `package.json`, `pnpm-lock.yaml`,
+`pnpm-workspace.yaml`, `pyproject.toml`, `uv.lock`, the build and deploy scripts and the `*_lambda.py` files.
+
+## Exceptions to REGOLE-COMUNI
+
+- Site texts and this repository's documents are in English, simple and honest: no promise the site does not keep.
+- Respect the Stockfish and Maia attributions; never suggest a link with Chess.com or Lichess.

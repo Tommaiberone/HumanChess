@@ -1,0 +1,35 @@
+# Publishes finished weekly work without a person (REGOLE-COMUNI.md, «Pubblicazione automatica»).
+# All the logic is in the metodo repository; only what is specific to HumanChess is here.
+name: pubblicazione automatica
+
+on:
+  push:
+    branches: ['routine/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pubblicazione automatica
+  cancel-in-progress: false
+
+jobs:
+  pubblica:
+    uses: Tommaiberone/metodo/.github/workflows/pubblica.yml@v1
+    permissions:
+      contents: write
+      actions: write
+    with:
+      # dependencies, engines, infrastructure and the two Lambdas need a deploy this workflow cannot do
+      protetti: '^infra/|^(LICENSE|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|pyproject\.toml|uv\.lock)$|^scripts/(deploy|build_lambda|build_web|export_)|_lambda\.py$'
+      prove: tests web-tests
+      uv: true
+      pnpm: '11'
+      node: '22'
+      controlla: bash scripts/controlla.sh
+      workflow-pubblicazione: deploy.yml
+      messaggio-unione: weekly work, checks passed
+      controllo-dal-vivo: |
+        SITO=https://humanchess.app
+        trova "$SITO/" 'name="smartchess-build"'
+        for p in app.js style.css dist/backend.js dist/analysis.worker.js demos.json; do get "$SITO/static/$p" > /dev/null; done

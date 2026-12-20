@@ -45,3 +45,5 @@ PIANO.md
 .vscode/
 .idea/
 .DS_Store
+# saved Terraform plans: they can hold secrets in clear text
+tfplan

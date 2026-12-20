@@ -3,6 +3,8 @@
 # with Terraform (S3 + CloudFront), then invalidate the CloudFront cache.
 # The site has no backend: visitors' browsers run Stockfish and Maia themselves.
 # Usage: bash scripts/deploy.sh [terraform apply options, e.g. -auto-approve]
+#        bash scripts/deploy.sh plan    # build, export and a saved plan in infra/tfplan, with the resources it touches
+#        bash scripts/deploy.sh apply   # apply the saved plan exactly as reviewed (no rebuild), then invalidate
 # Env: AWS_PROFILE_NAME (default job-radar), TF_VAR_password to put basic auth in front
 #      of the site while it is private (user "smartchess").
 set -euo pipefail
@@ -10,6 +12,21 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 PROFILE="${AWS_PROFILE_NAME:-job-radar}"
+
+finish() {
+  DIST="$(terraform -chdir=infra output -raw distribution_id)"
+  aws cloudfront create-invalidation --profile "$PROFILE" --distribution-id "$DIST" --paths "/*" >/dev/null
+  echo
+  echo "HumanChess: $(terraform -chdir=infra output -raw url)"
+}
+
+if [ "${1:-}" = apply ]; then
+  [ -f infra/tfplan ] || { echo "No saved plan: run bash scripts/deploy.sh plan first" >&2; exit 1; }
+  terraform -chdir=infra apply -input=false tfplan
+  rm -f infra/tfplan
+  finish
+  exit 0
+fi
 
 # The Maia-3 ONNX model is not in git: export it once.
 if [ ! -f models/maia3-5m.onnx ]; then
@@ -26,9 +43,12 @@ uv run smartchess export --out site --llm-url "$LLM_URL" --stats-url "$STATS_URL
 mkdir -p build
 uv run --no-project python -c "import gzip, pathlib; data = pathlib.Path('site/static/dist/ort/ort-wasm-simd-threaded.wasm').read_bytes(); pathlib.Path('build/ort-wasm-simd-threaded.wasm.gz').write_bytes(gzip.compress(data, compresslevel=9, mtime=0))"
 terraform -chdir=infra init -input=false >/dev/null
-terraform -chdir=infra apply -input=false "$@"
 
-DIST="$(terraform -chdir=infra output -raw distribution_id)"
-aws cloudfront create-invalidation --profile "$PROFILE" --distribution-id "$DIST" --paths "/*" >/dev/null
-echo
-echo "HumanChess: $(terraform -chdir=infra output -raw url)"
+if [ "${1:-}" = plan ]; then
+  terraform -chdir=infra plan -input=false -no-color -out=tfplan >/dev/null
+  terraform -chdir=infra show -no-color tfplan | grep -E "# .* (will|must) be|^Plan:|No changes"
+  exit 0
+fi
+
+terraform -chdir=infra apply -input=false "$@"
+finish
