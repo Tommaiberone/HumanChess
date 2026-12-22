@@ -59,6 +59,9 @@ async function browserBackend() {
   return backend;
 }
 
+// The link to share for a demo position. The public site has a page for each one, with its own picture
+// in the preview (web/pages.py): what follows a # never reaches the apps that draw previews.
+const demoUrl = id => new URL(BROWSER ? `position-${id}.html` : `#/demo/${id}`, location.href).href;
 let demosCache = null;
 async function loadDemos() {
   if (!demosCache) {
@@ -806,7 +809,7 @@ function buildDemoShowcase(demos, hooks) {
   const legendEl = el('div', { class: 'legend demo-legend' });
   const copyLinkBtn = el('button', {
     class: 'btn small copy-btn', type: 'button',
-    onclick: () => copyText(copyLinkBtn, new URL(`#/demo/${demos[idx].id}`, location.href).href, 'Link copied!'),
+    onclick: () => copyText(copyLinkBtn, demoUrl(demos[idx].id), 'Link copied!'),
   }, 'Copy link');
   const exploreLink = el('a', { class: 'btn primary small demo-explore-btn', href: `#/demo/${demos[0].id}` }, 'Open full board →');
   const takeawayBox = el('div', { class: 'demo-takeaway' });
@@ -1405,7 +1408,7 @@ function buildLayout(app) {
   const extLabel = S.meta.source === 'lichess' ? 'on Lichess ↗' : 'on Chess.com ↗';
   const demoCopyBtn = S.isDemo ? el('button', {
     class: 'link small', type: 'button',
-    onclick: () => copyText(demoCopyBtn, new URL(`#/demo/${S.demo.id}`, location.href).href, 'Link copied!'),
+    onclick: () => copyText(demoCopyBtn, demoUrl(S.demo.id), 'Link copied!'),
   }, 'Copy link') : null;
   app.replaceChildren(
     el('div', { class: 'review' + (S.isDemo ? ' demo-review' : '') },
