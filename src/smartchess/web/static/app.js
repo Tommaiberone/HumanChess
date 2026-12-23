@@ -1,6 +1,7 @@
 import { Chessground } from './dist/chessground.js';
 import { Chess } from './dist/chess.js';
 import { track, trackView, bucket } from './stats.js';
+import { challengeHash, parseChallenge, rolesOf, worthChallenging } from './challenge.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -308,6 +309,7 @@ function route() {
   if (m) renderReview(m[1], m[2] ? Number(m[2]) : 0);
   else if (dm) renderDemo(dm[1] || '');
   else if (location.hash === '#/about') renderAbout();
+  else if (location.hash.startsWith('#/c?')) renderChallenge();
   else renderHome();
 }
 
@@ -343,6 +345,7 @@ function renderAbout() {
     section('Privacy',
       el('p', {}, 'There is no account, no cookie and nothing stored on your device to recognise you. The analysis runs on your device, in your browser: your games are downloaded from Chess.com or Lichess by your own browser and are never sent to this site or anywhere else.'),
       STATS_URL ? el('p', {}, 'To know whether the site works for people, it counts visits anonymously: a fixed list of totals such as the page opened, the kind of device (phone, tablet or desktop), the browser language, a coarse origin (for example "reddit"), whether a review finished and about how long it took, and the kind of error. Never your name, your games or any text you type. To count a visitor once a day, a code made from your IP address and browser, mixed with the date and a secret, is kept for 48 hours and then deleted; the address itself is not stored, and the code cannot be linked from one day to the next. Nothing is sent if your browser asks not to be tracked (Do Not Track or Global Privacy Control).') : null,
+      el('p', {}, 'The "challenge a friend" button under a key moment only copies a link that holds that one position and its three moves. Nothing is sent when you press it, and the rest of your game is not in the link.'),
       el('p', {}, 'Reviews are saved only in this browser, so you do not wait twice. The first visit downloads about 26 MB of engine files, which are then cached.'),
       LLM_URL ? el('p', {}, 'The one exception is optional: if you press "rewrite with AI" under a review, the facts of each key moment (the position, the moves, the evaluations; no names, no account) are sent to a small proxy of this site and from there to Groq, which writes the explanations in prose. Nothing is sent unless you press it.') : null,
       el('button', { class: 'btn small', onclick: clear }, 'Delete everything saved in this browser')),
@@ -1210,6 +1213,80 @@ async function renderDemo(id) {
   update();
 }
 
+// ---------------------------------------------------------------- challenge link
+
+// The link for one key moment: the position and the three moves, so a friend can try to find the
+// trickiest one. On the public site it points at the site's own address.
+const challengeUrl = c => new URL(challengeHash(c), location.href.split('#')[0]).href;
+
+function challengeButton(f) {
+  const c = { fen: f.fen, best: f.best?.uci, simple: f.simple?.uci, tricky: f.tricky?.uci };
+  if (!f.fen || !worthChallenging(c)) return null;
+  const btn = el('button', {
+    class: 'link tiny', type: 'button',
+    title: 'Copies a link with this position and nothing else from your game',
+    onclick: () => copyText(btn, challengeUrl(c), 'Link copied!'),
+  }, ' · challenge a friend');
+  return btn;
+}
+
+function renderChallenge() {
+  cleanup();
+  cleanup = () => {};
+  const c = parseChallenge(location.hash, Chess);
+  const app = $('#app');
+  document.title = 'Find the trickiest move — HumanChess';
+  if (!c) {
+    app.replaceChildren(el('div', { class: 'card' },
+      el('p', { class: 'error' }, 'This challenge link is not valid.'), el('a', { class: 'btn', href: '#/' }, '← Back to home')));
+    return;
+  }
+  const side = c.side === 'white' ? 'White' : 'Black';
+  const NAMES = { best: 'Best', simple: 'Simplest', tricky: 'Trickiest' };
+  const result = el('div', { class: 'challenge-result', 'aria-live': 'polite' });
+  const board = el('div', { class: 'challenge-board' });
+  const dests = new Map();
+  for (const m of new Chess(c.fen).moves({ verbose: true })) dests.set(m.from, [...(dests.get(m.from) || []), m.to]);
+  let cg = null;
+  const shapes = () => Object.entries(c.moves).map(([role, uci]) => ({ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush: role }));
+  const reveal = (played) => {
+    const mine = played ? rolesOf(c.moves, played) : [];
+    const rows = Object.entries(c.san).map(([role, san]) => el('li', {}, el('b', {}, `${NAMES[role]}: `), san));
+    const verdict = !played ? 'Here are the three moves.'
+      : mine.includes('tricky') ? 'You found the trickiest move.'
+      : mine.includes('best') ? 'That is the best move, but not the trickiest.'
+      : mine.includes('simple') ? 'That is the simplest move of the three.'
+      : 'Not one of the three, but you can try again.';
+    cg.set({ movable: { color: undefined } });
+    cg.setAutoShapes(shapes());
+    result.replaceChildren(
+      el('p', {}, el('b', {}, verdict)),
+      el('ul', { class: 'challenge-list' }, rows),
+      el('p', { class: 'muted small' }, 'Best is what Stockfish plays. Simplest is easiest to keep playing well at club level. Trickiest scores best against a real opponent of that level.'),
+      el('p', {}, el('button', { class: 'btn small', type: 'button', onclick: () => renderChallenge() }, 'Try again'), ' ',
+        el('a', { class: 'btn primary small', href: '#/' }, 'Review your own game')));
+  };
+  const onMove = (orig, dest) => {
+    let mv;
+    try { mv = new Chess(c.fen).move({ from: orig, to: dest, promotion: 'q' }); } catch { return reveal(null); }
+    reveal(mv.from + mv.to + (mv.promotion || ''));
+  };
+  app.replaceChildren(el('main', { class: 'challenge' },
+    el('h1', {}, `${side} to move. Find the trickiest move.`),
+    el('p', { class: 'muted' }, 'Move a piece on the board. Then you will see the best, the simplest and the trickiest move for this position.'),
+    board, result,
+    el('p', {}, el('button', { class: 'btn small', type: 'button', onclick: () => reveal(null) }, 'Show me the three moves')),
+    el('p', { class: 'muted small' }, 'HumanChess reviews your games for free, in your browser: no account, and your games are not uploaded. ',
+      el('a', { href: '#/' }, 'Try it on a game of yours'))));
+  cg = Chessground(board, {
+    fen: c.fen, orientation: c.side, turnColor: c.side, coordinates: true,
+    movable: { free: false, color: c.side, dests, showDests: true, events: { after: onMove } },
+    premovable: { enabled: false },
+    drawable: { enabled: false, visible: true, brushes: BOARD_BRUSHES },
+  });
+  cleanup = () => { cg?.destroy(); cg = null; };
+}
+
 // ---------------------------------------------------------------- review view
 
 async function renderReview(id, startPly = 0) {
@@ -2069,7 +2146,7 @@ function criticalView(advice) {
     out.push(el('p', { class: 'muted small' }, 'There was only one good move here: no alternatives within the margin.'));
   }
   out.push(...optionsSection(advice));
-  out.push(narrationFooter(n));
+  out.push(narrationFooter(n, undefined, BROWSER ? challengeButton(f) : null));
   return out;
 }
 
@@ -2084,7 +2161,7 @@ function optionsView(advice) {
   return out;
 }
 
-function narrationFooter(n, canRegenerate = !BROWSER || !!LLM_URL) {
+function narrationFooter(n, canRegenerate = !BROWSER || !!LLM_URL, extra = null) {
   const nj = S.narrJob;
   const source = n.source === 'template' ? (BROWSER ? 'Explanations written from the Stockfish and Maia data' : 'Automatic explanations (LLM unavailable)')
     : n.source ? `Explanations by ${n.source}, based on Stockfish and Maia data` : '';
@@ -2096,6 +2173,7 @@ function narrationFooter(n, canRegenerate = !BROWSER || !!LLM_URL) {
         class: 'link tiny', onclick: runNarrationJob,
         title: BROWSER ? 'Sends the facts of each key moment (positions, moves, evaluations; no names) to an AI service' : null,
       }, BROWSER ? ' · rewrite with AI' : ' · rewrite the explanations') : null,
+    extra,
     nj?.status === 'error' ? el('span', { class: 'error' }, ` ${nj.error}`) : null);
 }
 
