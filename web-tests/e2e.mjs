@@ -70,6 +70,21 @@ await page.waitForSelector('.review.demo-review .options', { timeout: 15000 });
 await page.locator('.side-top .back').click();
 await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
 
+// A challenge link: a position and three moves; playing one reveals them, a broken link says so.
+const FEN = 'rnb1k1nr/ppp2ppp/3p2q1/2b3B1/2B1P3/2N2N2/PP3PPP/R2QK2R w KQkq - 2 8';
+await page.goto(`${base}#/c?f=${encodeURIComponent(FEN)}&b=e1g1&s=h2h3&t=h2h4`);
+await page.waitForSelector('.challenge cg-board', { timeout: 15000 });
+const title = await page.locator('.challenge h1').innerText();
+if (!/White to move/.test(title)) throw new Error(`challenge title: ${title}`);
+await page.getByRole('button', { name: 'Show me the three moves' }).click();
+const shown = await page.locator('.challenge-list li').allInnerTexts();
+if (shown.length !== 3 || !/Trickiest: h4/.test(shown[2])) throw new Error(`challenge moves: ${shown}`);
+await page.goto(`${base}#/c?f=nonsense&b=e1g1`);
+await page.waitForSelector('.error', { timeout: 15000 });
+console.log('challenge link: position, three moves, bad link refused');
+await page.goto(base);
+await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
+
 // QUICK=1 stops here: home, example positions and demo explorer, with no engines, saved games or other sites (GitHub runs this).
 if (process.env.QUICK) {
   const broken = problems.filter(p => /^(pageerror|http|requestfailed)/.test(p));
