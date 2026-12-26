@@ -87,3 +87,12 @@ variable "stats_campaigns" {
   type        = string
   default     = "chess,chessbeginners,lichess,chessprogramming,hn,x,friends,challenge,trap"
 }
+
+variable "stats_sites" {
+  description = "Sister sites that use the same counters: origin => name in stats_lambda.py (OTHER_SITES)."
+  type        = map(string)
+  default = {
+    "https://d264tfosinm3mh.cloudfront.net" = "manovra"
+    "https://d1vdrzgnqndl2w.cloudfront.net" = "jobradar"
+  }
+}

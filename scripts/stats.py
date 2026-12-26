@@ -1,6 +1,6 @@
 """Print the site's anonymous usage counters (src/smartchess/web/stats_lambda.py).
 
-Usage: uv run --no-project --with boto3 python scripts/stats.py [--days 14]
+Usage: uv run --no-project --with boto3 python scripts/stats.py [--days 14] [--site manovra|jobradar]
 Env:   AWS_PROFILE_NAME (default job-radar), AWS_REGION (default eu-west-1), SMARTCHESS_TABLE (default smartchess).
 
 Days are UTC. "Visitors" are counted once per day (a salted hash of IP + browser that
@@ -17,7 +17,7 @@ from collections import Counter
 import boto3
 
 
-def load(days: int) -> dict[str, Counter]:
+def load(days: int, site: str = "") -> dict[str, Counter]:
     session = boto3.Session(profile_name=os.environ.get("AWS_PROFILE_NAME", "job-radar"), region_name=os.environ.get("AWS_REGION", "eu-west-1"))
     db = session.client("dynamodb")
     first = time.strftime("%Y%m%d", time.gmtime(time.time() - (days - 1) * 86400))
@@ -25,7 +25,7 @@ def load(days: int) -> dict[str, Counter]:
     resp = db.query(
         TableName=os.environ.get("SMARTCHESS_TABLE", "smartchess"),
         KeyConditionExpression="pk = :p AND sk >= :s",
-        ExpressionAttributeValues={":p": {"S": "stats"}, ":s": {"S": f"day#{first}"}},
+        ExpressionAttributeValues={":p": {"S": f"stats#{site}" if site else "stats"}, ":s": {"S": f"day#{first}"}},
     )
     for item in resp["Items"]:
         out[item["sk"]["S"].removeprefix("day#")] = Counter({k: int(v["N"]) for k, v in item.items() if "N" in v})
@@ -48,12 +48,31 @@ def breakdown(title: str, total: Counter, prefix: str, order: list[str] | None =
         print(f"  {shown:<14}{rows[name]:>7}  {pct(rows[name], base)}")
 
 
+def other_site(days: dict[str, Counter]) -> None:
+    """A sister site: page views, visitors, and how many people took each step."""
+    total = sum(days.values(), Counter())
+    print(f"{'day':<10}{'visitors':>9}{'views':>7}")
+    for day, c in [*sorted(days.items()), ("total", total)]:
+        print(f"{day:<10}{c['u.visitors']:>9}{c['view']:>7}")
+    print("\nWhat visitors did (people, counted once a day)")
+    for key in sorted((k for k in total if k.startswith("u.") and k != "u.visitors"), key=lambda k: -total[k]):
+        print(f"  {key[2:]:<28}{total[key]:>6}  {pct(total[key], total['u.visitors'])}")
+    breakdown("Where from (page views)", total, "view.ref.", of="view")
+    breakdown("Tagged links", total, "view.from.", of="view")
+    breakdown("Devices (page views)", total, "view.dev.", ["phone", "tablet", "desktop"], of="view")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--days", type=int, default=14)
-    days = load(parser.parse_args().days)
+    parser.add_argument("--site", choices=("manovra", "jobradar"), default="")
+    args = parser.parse_args()
+    days = load(args.days, args.site)
     if not days:
         print("No counters yet.")
+        return
+    if args.site:
+        other_site(days)
         return
     total = Counter()
     for counts in days.values():

@@ -331,7 +331,8 @@ resource "aws_lambda_function" "stats" {
   environment {
     variables = {
       SMARTCHESS_TABLE = aws_dynamodb_table.data.name
-      ALLOWED_ORIGINS  = join(",", var.site_origins)
+      ALLOWED_ORIGINS  = join(",", concat(var.site_origins, keys(var.stats_sites)))
+      STATS_SITES      = join(",", [for origin, name in var.stats_sites : "${origin}=${name}"])
       STATS_SALT       = random_password.stats_salt.result
       STATS_CAMPAIGNS  = var.stats_campaigns
     }
@@ -345,7 +346,7 @@ resource "aws_lambda_function_url" "stats" {
   authorization_type = "NONE"
 
   cors {
-    allow_origins = var.site_origins
+    allow_origins = concat(var.site_origins, keys(var.stats_sites))
     allow_methods = ["POST"]
     allow_headers = ["content-type"]
     max_age       = 3600

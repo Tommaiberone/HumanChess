@@ -35,6 +35,8 @@ As REGOLE-COMUNI says: commit on `main` and push. A push that touches `src/smart
 - The counters have a closed list in `src/smartchess/web/stats_lambda.py`: a new `track('...')` in the frontend needs
   its name there (a test checks it), and the About page's privacy text must stay true.
 - Read the numbers with `uv run --no-project --with boto3 python scripts/stats.py`.
+- Two sister sites, Manovra and Job Radar, use the same function: their lists are `OTHER_SITES` in the same file, their
+  origins `stats_sites` in `infra/app`, their numbers `scripts/stats.py --site manovra` or `--site jobradar`.
 
 ## Trap of the day
 

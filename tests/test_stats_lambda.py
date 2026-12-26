@@ -132,3 +132,37 @@ def test_every_counter_of_the_page_is_on_the_list():
     traps = set(re.findall(r"track\('(trap\.[a-z]+)'\)", app))
     assert traps == {"trap.view", "trap.back", "trap.done", "trap.found", "trap.share"}
     assert traps <= allowed_keys(())
+
+
+SISTER = "https://sister.example"
+
+
+@pytest.fixture
+def sister(monkeypatch, env):
+    monkeypatch.setenv("ALLOWED_ORIGINS", f"https://site.example,{SISTER}")
+    monkeypatch.setenv("STATS_SITES", f"{SISTER}=manovra,https://unknown.example=nobody")
+    pks = []
+    write = env.update_item
+    monkeypatch.setattr(env, "update_item", lambda **kw: (pks.append(kw["Key"]["pk"]["S"]), write(**kw)))
+    return pks
+
+
+def test_a_sister_site_has_its_own_list_and_its_own_totals(env, sister):
+    handler(request(["view", "view.ref.google", "view.from.amico", "lever", "lever", "review_done", "view.lang.it"], origin=SISTER), None)
+    assert sister == ["stats#manovra"]
+    assert env.updates[0][1] == {"view": 1, "view.ref.google": 1, "view.from.amico": 1, "lever": 2, "u.visitors": 1, "u.lever": 1}
+    handler(request(["view", "lever"]), None)  # this site: the sister's step is not in its list
+    assert sister[1] == "stats"
+    assert env.updates[1][1] == {"view": 1, "u.visitors": 1}
+
+
+def test_a_visitor_cannot_be_matched_across_sites(env, sister):
+    handler(request(["view"], origin=SISTER), None)
+    handler(request(["view"]), None)
+    assert len({sk.rsplit("#", 1)[1] for _, sk in env.seen}) == 2
+
+
+def test_an_origin_with_an_unknown_site_name_falls_back_to_this_site(monkeypatch, sister):
+    assert stats_lambda.site_of("https://unknown.example") == ""
+    assert stats_lambda.site_of(SISTER) == "manovra"
+

@@ -12,6 +12,10 @@ function adds them to the day's totals in the DynamoDB table and nothing else:
 - only requests from the site's own origin are accepted (the function URL's CORS does the
   same for browsers).
 
+Two sister sites (OTHER_SITES) use the same function with a closed list of their own: the
+origin says which site it is, totals and markers are kept apart, and the visitor hash
+includes the site, so nobody can be followed from one site to another.
+
 Read the totals with scripts/stats.py.
 """
 
@@ -45,6 +49,31 @@ SOURCES = ("chesscom", "lichess", "pgn", "demo")
 FAILS = ("net", "mem", "engine", "other")
 
 
+# The sister sites: what each may count beyond the page views, and the tags its links carry.
+OTHER_SITES = {
+    "manovra": {
+        "steps": ("lever", "time", "end", "share", "rival", "world"),
+        "from": ("amico", "pagina"),
+    },
+    "jobradar": {
+        "steps": ("search", "offer", "share", "radar", "radar_match", "radar_save"),
+        "from": ("amico",),
+    },
+}
+
+
+def other_site_keys(site: str) -> frozenset[str]:
+    keys = {"view"} | {f"view.ref.{r}" for r in REFS} | {f"view.dev.{d}" for d in DEVICES}
+    return frozenset(keys | {f"view.from.{c}" for c in OTHER_SITES[site]["from"]} | set(OTHER_SITES[site]["steps"]))
+
+
+def site_of(origin: str) -> str:
+    """The sister site an origin belongs to, or "" for this one. STATS_SITES: "https://host=name,..."."""
+    pairs = dict(p.split("=", 1) for p in os.environ.get("STATS_SITES", "").split(",") if "=" in p)
+    name = pairs.get(origin, "")
+    return name if name in OTHER_SITES else ""
+
+
 def allowed_keys(campaigns: tuple[str, ...]) -> frozenset[str]:
     keys = {"view", "about", "explore", "pgn.ok", "pgn.fail", "review_done", "ai_start", "ai_ok", "ai_busy", "ai_fail"}
     keys |= {f"view.ref.{r}" for r in REFS} | {f"view.dev.{d}" for d in DEVICES} | {f"view.lang.{x}" for x in LANGS}
@@ -61,8 +90,10 @@ def allowed_keys(campaigns: tuple[str, ...]) -> frozenset[str]:
     return frozenset(keys)
 
 
-def unique_kind(key: str) -> str | None:
+def unique_kind(key: str, site: str = "") -> str | None:
     """The "visitors who did this" counter a key also feeds, or None."""
+    if site:
+        return "visitors" if key == "view" else key if key in OTHER_SITES[site]["steps"] else None
     if key == "view":
         return "visitors"
     if key == "pgn.ok" or (key.startswith("list.") and key.endswith(".ok")):
@@ -85,7 +116,7 @@ def campaigns() -> tuple[str, ...]:
     return tuple(c for c in os.environ.get("STATS_CAMPAIGNS", "").split(",") if c)
 
 
-def parse(raw: str) -> Counter:
+def parse(raw: str, site: str = "") -> Counter:
     """The accepted counters of a request body; the unknown names are dropped."""
     try:
         body = json.loads(raw)
@@ -94,7 +125,7 @@ def parse(raw: str) -> Counter:
     names = body.get("k") if isinstance(body, dict) else None
     if not isinstance(names, list) or len(names) > MAX_KEYS:
         raise Rejected(400, "Expected {k: [names]}")
-    ok = allowed_keys(campaigns())
+    ok = other_site_keys(site) if site else allowed_keys(campaigns())
     # A language outside the list still counts, as "other".
     names = ["view.lang.other" if isinstance(n, str) and n.startswith("view.lang.") and n not in ok else n for n in names]
     return Counter(n for n in names if isinstance(n, str) and n in ok)
@@ -130,22 +161,23 @@ def first_time(day: str, kind: str, visitor: str, now: float) -> bool:
         raise
 
 
-def add(day: str, counts: Counter) -> None:
+def add(day: str, counts: Counter, site: str = "") -> None:
     names = {f"#c{i}": key for i, key in enumerate(counts)}
     values = {f":n{i}": {"N": str(n)} for i, n in enumerate(counts.values())}
     _client().update_item(
         TableName=os.environ["SMARTCHESS_TABLE"],
-        Key={"pk": {"S": "stats"}, "sk": {"S": f"day#{day}"}},
+        Key={"pk": {"S": f"stats#{site}" if site else "stats"}, "sk": {"S": f"day#{day}"}},
         UpdateExpression="ADD " + ", ".join(f"#c{i} :n{i}" for i in range(len(counts))),
         ExpressionAttributeNames=names,
         ExpressionAttributeValues=values,
     )
 
 
-def record(counts: Counter, ip: str, agent: str, now: float | None = None) -> None:
+def record(counts: Counter, ip: str, agent: str, now: float | None = None, site: str = "") -> None:
     now = now or time.time()
     day = time.strftime("%Y%m%d", time.gmtime(now))
-    visitor = hashlib.sha256(f"{os.environ.get('STATS_SALT', '')}|{day}|{ip}|{agent}".encode()).hexdigest()[:20]
+    salt = os.environ.get("STATS_SALT", "") + (f"|{site}" if site else "")
+    visitor = hashlib.sha256(f"{salt}|{day}|{ip}|{agent}".encode()).hexdigest()[:20]
     hour = int(now // 3600)
     seen = _recent.setdefault(visitor, [hour, 0])
     if seen[0] != hour:
@@ -155,10 +187,10 @@ def record(counts: Counter, ip: str, agent: str, now: float | None = None) -> No
         raise Rejected(429, "Slow down")
     total = Counter(counts)
     for key in counts:
-        kind = unique_kind(key)
+        kind = unique_kind(key, site)
         if kind and first_time(day, kind, visitor, now):
             total[f"u.{kind}"] += 1
-    add(day, total)
+    add(day, total, site)
 
 
 # -- handler --------------------------------------------------------------------
@@ -174,9 +206,10 @@ def handle(event: dict) -> dict:
     raw = event.get("body") or ""
     if len(raw) > MAX_BODY:
         raise Rejected(413, "Request too large")
-    counts = parse(raw)
+    site = site_of(headers.get("origin", ""))
+    counts = parse(raw, site)
     if counts:
-        record(counts, http.get("sourceIp", "unknown"), headers.get("user-agent", ""))
+        record(counts, http.get("sourceIp", "unknown"), headers.get("user-agent", ""), site=site)
     return {"statusCode": 204}
 
 
