@@ -38,6 +38,26 @@ def home_page(index: str, demos: list[dict], site_url: str) -> str:
     return index.replace("<title>HumanChess</title>", f"<title>{HOME_TITLE}</title>\n  {tags}", 1)
 
 
+TRAP_FILE = "trap.html"
+TRAP_TITLE = "Trap of the day: find the chess move most players fall for"
+TRAP_DESCRIPTION = ("One chess position a day, the same for everybody. Three tries to find the good move that most "
+                    "players would answer badly. Free, no account.")
+TRAP_ALT = "A chess position and the words: can you find the trap?"
+
+
+def trap_page(index: str, site_url: str) -> str:
+    """The trap of the day has an address of its own, because link previews never see what follows a #.
+    It is the same app (app.js opens the trap here) with its own title, description and picture."""
+    index = re.sub(r'(<meta name="description" content=")[^"]+', lambda m: m[1] + escape(TRAP_DESCRIPTION), index, count=1)
+    index = index.replace('<main id="app"></main>', f'<main id="app"><h1>Trap of the day</h1><p>{escape(TRAP_DESCRIPTION)}</p></main>', 1)
+    head = f"<title>{TRAP_TITLE}</title>"
+    if site_url:
+        url = site_url + TRAP_FILE
+        index = index.replace(f'<link rel="canonical" href="{site_url}">', f'<link rel="canonical" href="{url}">', 1)
+        head += "\n  " + preview_tags(TRAP_TITLE, TRAP_DESCRIPTION, url, f"{site_url}static/previews/trap.png", TRAP_ALT)
+    return index.replace("<title>HumanChess</title>", head, 1)
+
+
 def position_page(demo: dict, demos: list[dict], site_url: str = "") -> str:
     side = "White" if demo["side"] == "white" else "Black"
     question = f"{side} to move. What would you play?"
@@ -108,5 +128,5 @@ def robots(site_url: str) -> str:
 
 
 def sitemap(site_url: str, demos: list[dict]) -> str:
-    urls = "".join(f"<url><loc>{site_url}{page}</loc></url>" for page in ["", *(position_file(d["id"]) for d in demos)])
+    urls = "".join(f"<url><loc>{site_url}{page}</loc></url>" for page in ["", TRAP_FILE, *(position_file(d["id"]) for d in demos)])
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n'

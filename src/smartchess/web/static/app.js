@@ -2,6 +2,9 @@ import { Chessground } from './dist/chessground.js';
 import { Chess } from './dist/chess.js';
 import { track, trackView, bucket } from './stats.js';
 import { challengeHash, parseChallenge, rolesOf, worthChallenging } from './challenge.js';
+import {
+  LEVEL, LEVELS, TRIES, currentStreak, fallAt, judge, numberFromHash, pickTrap, record, shareText, tiles, trapNumber, untilMidnight,
+} from './trap.js';
 
 // ---------------------------------------------------------------- helpers
 
@@ -74,6 +77,19 @@ async function loadDemos() {
     }
   }
   return demosCache;
+}
+
+let trapsCache = null;
+async function loadTraps() {
+  if (!trapsCache?.length) {
+    try {
+      const r = await fetch(new URL('./traps.json', import.meta.url));
+      trapsCache = r.ok ? await r.json() : [];
+    } catch {
+      trapsCache = [];
+    }
+  }
+  return trapsCache;
 }
 
 async function api(path, opts) {
@@ -304,12 +320,16 @@ function route() {
   if (topDemo) topDemo.classList.toggle('on', /^#\/demo(\/|$)/.test(location.hash));
   const topAbout = $('.top-about');
   if (topAbout) topAbout.classList.toggle('on', location.hash === '#/about');
+  // trap.html is this same page with its own title and picture for shared links (web/pages.py).
+  const inTrap = /^#\/trap(\/|$)/.test(location.hash) || (!location.hash && /\/trap\.html$/.test(location.pathname));
+  $('.top-trap')?.classList.toggle('on', inTrap);
   const m = location.hash.match(/^#\/game\/(\w+)(?:\/(\d+))?/);
   const dm = location.hash.match(/^#\/demo(?:\/([\w-]+))?/);
   if (m) renderReview(m[1], m[2] ? Number(m[2]) : 0);
   else if (dm) renderDemo(dm[1] || '');
   else if (location.hash === '#/about') renderAbout();
   else if (location.hash.startsWith('#/c?')) renderChallenge();
+  else if (inTrap) renderTrap();
   else renderHome();
 }
 
@@ -346,6 +366,8 @@ function renderAbout() {
       el('p', {}, 'There is no account, no cookie and nothing stored on your device to recognise you. The analysis runs on your device, in your browser: your games are downloaded from Chess.com or Lichess by your own browser and are never sent to this site or anywhere else.'),
       STATS_URL ? el('p', {}, 'To know whether the site works for people, it counts visits anonymously: a fixed list of totals such as the page opened, the kind of device (phone, tablet or desktop), the browser language, a coarse origin (for example "reddit"), whether a review finished and about how long it took, and the kind of error. Never your name, your games or any text you type. To count a visitor once a day, a code made from your IP address and browser, mixed with the date and a secret, is kept for 48 hours and then deleted; the address itself is not stored, and the code cannot be linked from one day to the next. Nothing is sent if your browser asks not to be tracked (Do Not Track or Global Privacy Control).') : null,
       el('p', {}, 'The "challenge a friend" button under a key moment only copies a link that holds that one position and its three moves. Nothing is sent when you press it, and the rest of your game is not in the link.'),
+      el('p', {}, 'The trap of the day keeps your results and your streak only in this browser. The moves you try are never sent',
+        STATS_URL ? '; the anonymous totals count how many people open it, finish it, find the trap, press share, and had already played one before.' : '.'),
       el('p', {}, 'Reviews are saved only in this browser, so you do not wait twice. The first visit downloads about 26 MB of engine files, which are then cached.'),
       LLM_URL ? el('p', {}, 'The one exception is optional: if you press "rewrite with AI" under a review, the facts of each key moment (the position, the moves, the evaluations; no names, no account) are sent to a small proxy of this site and from there to Groq, which writes the explanations in prose. Nothing is sent unless you press it.') : null,
       el('button', { class: 'btn small', onclick: clear }, 'Delete everything saved in this browser')),
@@ -778,7 +800,7 @@ async function renderHome() {
 
   const topBand = el('div', { class: 'home-top' }, hero, gamesCard);
 
-  shell.append(compactHead, topBand, demoSection);
+  shell.append(trapBanner(), compactHead, topBand, demoSection);
   app.classList.add('home');
   app.replaceChildren(shell);
   demoWidget?.mount();
@@ -1217,7 +1239,7 @@ async function renderDemo(id) {
 
 // The link for one key moment: the position and the three moves, so a friend can try to find the
 // trickiest one. On the public site it points at the site's own address.
-const challengeUrl = c => new URL(challengeHash(c), location.href.split('#')[0]).href;
+const challengeUrl = c => new URL(`${BROWSER ? './?from=challenge' : ''}${challengeHash(c)}`, location.href.split('#')[0]).href;
 
 function challengeButton(f) {
   const c = { fen: f.fen, best: f.best?.uci, simple: f.simple?.uci, tricky: f.tricky?.uci };
@@ -1285,6 +1307,201 @@ function renderChallenge() {
     drawable: { enabled: false, visible: true, brushes: BOARD_BRUSHES },
   });
   cleanup = () => { cg?.destroy(); cg = null; };
+}
+
+// ---------------------------------------------------------------- trap of the day
+
+const trapUrl = n => new URL(`${BROWSER ? 'trap.html?from=trap' : ''}#/trap/${n}`, location.href.split('#')[0]).href;
+
+/** The line at the top of the home page. */
+function trapBanner() {
+  const today = trapNumber();
+  const mine = store.get('trap', null)?.done?.[today];
+  return el('a', { class: 'trap-banner', href: '#/trap' },
+    jIcon('tricky', 'sm'),
+    el('span', { class: 'trap-banner-text' }, el('b', {}, `Trap of the day #${today}`), ' ',
+      el('span', { class: 'muted' }, mine ? 'Played. A new one tomorrow.' : 'Find the good move most players answer badly.')),
+    el('span', { class: 'trap-banner-go' }, mine ? 'Result' : 'Play'));
+}
+
+async function renderTrap() {
+  let alive = true;
+  let cg = null;
+  let timers = [];
+  const later = (fn, ms) => timers.push(setTimeout(fn, ms));
+  const stop = () => { timers.forEach(clearTimeout); timers = []; };
+  let clock = 0;
+  cleanup = () => { alive = false; stop(); clearInterval(clock); cg?.destroy(); cg = null; };
+
+  const today = trapNumber();
+  const n = numberFromHash(location.hash, today);
+  document.title = `Trap of the day #${n} — HumanChess`;
+  const app = $('#app');
+  const traps = await loadTraps();
+  if (!alive) return;
+  if (!traps.length) {
+    app.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'error' }, 'The trap could not be loaded. Check your connection.'),
+      el('button', { class: 'btn', type: 'button', onclick: route }, 'Try again')));
+    return;
+  }
+
+  const trap = pickTrap(traps, n);
+  const side = turnOf(trap.fen);
+  const Side = side === 'white' ? 'White' : 'Black';
+  const Other = side === 'white' ? 'Black' : 'White';
+  const saved = () => store.get('trap', {});
+  const before = saved().done?.[n];
+  let tries = before ? [...before.t] : [];
+  let over = !!before;
+  const play = (fen, uci) => {
+    const c = new Chess(fen);
+    const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
+    return { fen: c.fen(), san: m.san, uci: m.from + m.to + (m.promotion || ''), check: c.inCheck() };
+  };
+  const sanOf = uci => play(trap.fen, uci).san;
+  const arrow = (uci, brush) => ({ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush });
+
+  track('trap.view');
+  if (Object.keys(saved().done || {}).length) track('trap.back');
+
+  const board = el('div', { class: 'trap-board' });
+  const slots = el('div', { class: 'trap-tries', 'aria-hidden': 'true' });
+  const panel = el('div', { class: 'trap-panel', 'aria-live': 'polite' });
+  const fill = (...kids) => panel.replaceChildren(...kids.filter(Boolean));
+
+  function drawSlots() {
+    slots.replaceChildren(...Array.from({ length: TRIES }, (_, i) =>
+      el('i', { class: tries[i] ? `t-${judge(trap, tries[i]).kind}` : '' })));
+  }
+
+  function resetBoard() {
+    const dests = new Map();
+    if (!over) for (const m of new Chess(trap.fen).moves({ verbose: true })) dests.set(m.from, [...(dests.get(m.from) || []), m.to]);
+    cg.set({ fen: trap.fen, turnColor: side, lastMove: undefined, check: false, movable: { color: over ? undefined : side, dests } });
+  }
+
+  const tryLine = uci => {
+    const j = judge(trap, uci);
+    return el('li', { class: `t-${j.kind}` }, el('b', {}, sanOf(uci)), ' ',
+      j.kind === 'trap' ? 'is the trap.'
+        : j.kind === 'sound' ? `is a good move, but ${j.fall < 3 ? 'hardly any' : `only ${j.fall}% of`} ${LEVEL}s go wrong after it.`
+        : `costs too much: about ${j.loss} points of winning chances.`);
+  };
+
+  function drawPlaying(note = '') {
+    const left = TRIES - tries.length;
+    fill(
+      el('p', { class: 'trap-task' }, `${Side} to move. Find the good move that most ${LEVEL}-rated players would answer badly.`),
+      tries.length ? el('ul', { class: 'trap-list' }, tries.map(tryLine)) : el('p', { class: 'muted' },
+        'It must stay within about a pawn of the best move: a cheap trick that loses does not count.'),
+      note ? el('p', { class: 'muted' }, note) : null,
+      el('div', { class: 'trap-actions' },
+        el('span', { class: 'muted' }, left === 1 ? 'Last try' : `${left} tries left`),
+        el('button', { class: 'link', type: 'button', onclick: () => finish(false) }, 'Show me the trap')));
+  }
+
+  function finish(found) {
+    over = true;
+    store.set('trap', record(saved(), { n, today, tries, found }));
+    track('trap.done');
+    if (found) track('trap.found');
+    drawSlots();
+    resetBoard();
+    drawResult();
+    later(playTrap, 500);
+  }
+
+  // The trap on the board: the move, the reply most players fall for, and the punishment.
+  function playTrap() {
+    stop();
+    let fen = trap.fen;
+    const steps = [trap.trap, trap.bait];
+    let c = new Chess(play(play(fen, trap.trap).fen, trap.bait).fen);
+    for (const san of trap.punish) { const m = c.move(san); steps.push(m.from + m.to + (m.promotion || '')); }
+    cg.set({ fen: trap.fen, lastMove: undefined, check: false });
+    cg.setAutoShapes([arrow(trap.trap, 'tricky')]);
+    steps.forEach((uci, i) => later(() => {
+      const r = play(fen, uci);
+      fen = r.fen;
+      cg.set({ fen, lastMove: [uci.slice(0, 2), uci.slice(2, 4)], turnColor: turnOf(fen), check: r.check });
+      cg.setAutoShapes(i === 1 ? [arrow(uci, 'played')] : []);
+      tock(r.san);
+    }, 900 + i * 1100));
+  }
+
+  function drawResult() {
+    const { f: found } = saved().done[n];
+    const afterTrap = play(trap.fen, trap.trap);
+    const baitSan = play(afterTrap.fen, trap.bait).san;
+    const rightSan = play(afterTrap.fen, trap.right).san;
+    const share = el('button', { class: 'btn primary', type: 'button', onclick: async () => {
+      track('trap.share');
+      const text = shareText({ n, trap, tries, found, url: trapUrl(n) });
+      // The phone's own share sheet; anywhere else the text is copied.
+      if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+        try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      copyText(share, text, 'Copied, now paste it');
+    } }, 'Challenge a friend');
+    const streak = currentStreak(saved(), today);
+    const count = Object.keys(saved().done).length;
+    const left = el('span', {}, untilMidnight());
+    clearInterval(clock);
+    clock = setInterval(() => { if (trapNumber() !== today) route(); else left.textContent = untilMidnight(); }, 20_000);
+    const levels = LEVELS.map((lv, i) => el('div', { class: `trap-level${lv === LEVEL ? ' on' : ''}` },
+      el('span', {}, lv), el('i', {}, el('b', { style: `width:${Math.max(2, trap.falls[i])}%` })), el('span', {}, `${trap.falls[i]}%`)));
+    fill(
+      el('h2', {}, found ? (tries.length === 1 ? 'Found it at once.' : 'You found the trap.') : 'This one got away.'),
+      el('p', {}, el('b', {}, afterTrap.san), ` would catch ${fallAt(trap)}% of ${LEVEL}-rated players. The tempting reply is `, el('b', {}, baitSan),
+        `, played by ${trap.bait_share}%, and it runs into `, el('b', {}, trap.punish[0]),
+        `: ${Other} drops about ${trap.drop} points of winning chances. The right answer was `, el('b', {}, rightSan), '.'),
+      trap.best !== trap.trap ? el('p', { class: 'muted' }, 'A computer would play ', el('b', {}, sanOf(trap.best)), ' instead',
+        trap.cost >= 1 ? `, about ${Math.round(trap.cost)} ${Math.round(trap.cost) === 1 ? 'point' : 'points'} better on paper.` : ', with hardly any difference.') : null,
+      el('div', { class: 'trap-actions' }, share,
+        el('button', { class: 'btn', type: 'button', onclick: playTrap }, 'Watch it again')),
+      el('p', { class: 'trap-share-line', 'aria-label': `${tries.length} tries, ${found ? 'found' : 'not found'}` }, tiles(trap, tries, found)),
+      el('h3', {}, 'Who would fall for it, by rating'),
+      el('div', { class: 'trap-levels' }, levels),
+      el('p', { class: 'muted small' }, 'Estimated with Maia-3, a model trained on human games, on the Lichess blitz scale. These are predictions, not a count of real players.'),
+      tries.length ? el('details', {}, el('summary', {}, 'Your tries'), el('ul', { class: 'trap-list' }, tries.map(tryLine))) : null,
+      n === today
+        ? el('p', { class: 'trap-foot' }, 'Next trap in ', left, `. Played ${count}`, streak > 1 ? `, streak ${streak}` : '', '.')
+        : el('p', { class: 'trap-foot' }, el('a', { href: '#/trap' }, `Play today’s trap, #${today}`)),
+      el('p', {}, 'Your own games have moments like this. ', el('a', { href: '#/' }, 'Review one of yours, free')));
+  }
+
+  function onMove(orig, dest) {
+    if (over) return;
+    const uci = play(trap.fen, orig + dest).uci;
+    if (tries.includes(uci)) {
+      drawPlaying(`You already tried ${sanOf(uci)}.`);
+      later(resetBoard, 350);
+      return;
+    }
+    tries.push(uci);
+    tock(sanOf(uci));
+    if (uci === trap.trap) return finish(true);
+    if (tries.length >= TRIES) return finish(false);
+    drawSlots();
+    drawPlaying();
+    later(resetBoard, 700);
+  }
+
+  const earlier = Array.from({ length: Math.min(today, 30) }, (_, i) => today - i).filter(k => k !== n);
+  app.replaceChildren(el('div', { class: 'trap' },
+    el('div', { class: 'trap-head' }, el('h1', {}, `Trap of the day #${n}`), slots),
+    board, panel,
+    earlier.length ? el('details', { class: 'trap-earlier' }, el('summary', {}, 'Other traps'),
+      el('p', {}, earlier.map(k => el('a', { class: `chip${saved().done?.[k] ? ' on' : ''}`, href: `#/trap/${k}` }, `#${k}`)))) : null));
+  drawSlots();
+  cg = Chessground(board, {
+    fen: trap.fen, orientation: side, turnColor: side, coordinates: true,
+    movable: { free: false, color: side, dests: new Map(), showDests: true, events: { after: onMove } },
+    premovable: { enabled: false },
+    drawable: { enabled: false, visible: true, brushes: BOARD_BRUSHES },
+  });
+  resetBoard();
+  if (over) { drawResult(); cg.setAutoShapes([arrow(trap.trap, 'tricky')]); } else drawPlaying();
 }
 
 // ---------------------------------------------------------------- review view

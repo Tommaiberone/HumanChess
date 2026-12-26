@@ -18,6 +18,8 @@ The margins were chosen by measuring the user's games. Proposals that differ fro
 
 Stockfish is the objective oracle. [Maia-3](https://github.com/CSSLab/maia3) predicts the moves humans play at a given rating. An expectimax search combines the two, and each move comes with an explanation built from these facts.
 
+There is also a **trap of the day** (https://humanchess.app/trap.html): one position for everybody, three tries to find the sound move that most club players would answer badly. The positions come from Maia-3 playing against itself, checked with Stockfish (`scripts/make_traps.py`), and the share of players who fall for each one is Maia's estimate.
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.12, plus Node 22 for the web part (`pnpm install`).

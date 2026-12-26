@@ -13,7 +13,7 @@ import json
 import shutil
 from pathlib import Path
 
-from .pages import home_page, position_file, position_page, robots, sitemap
+from .pages import TRAP_FILE, home_page, position_file, position_page, robots, sitemap, trap_page
 from .service import STATIC_DIR
 
 MODE_META = '<meta name="smartchess-mode" content="browser">'
@@ -68,6 +68,7 @@ def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_ur
     meta = head_meta(llm_url, build_id(out / "static", index), stats_url, site_url)
     index = index.replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n  {meta}', 1)
     (out / "index.html").write_text(home_page(index, shown, site_url), encoding="utf-8")
+    (out / TRAP_FILE).write_text(trap_page(index, site_url), encoding="utf-8")
     for demo in shown:
         (out / position_file(demo["id"])).write_text(position_page(demo, shown, site_url), encoding="utf-8")
     if site_url:

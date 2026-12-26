@@ -70,6 +70,11 @@ def main() -> None:
                        ("analysed a position", "u.explore"), ("pressed 'rewrite with AI'", "u.ai")):
         print(f"  {label:<28}{total[key]:>6}  {pct(total[key], v)}")
 
+    print("\nTrap of the day (people, counted once a day)")
+    for label, key in (("opened it", "u.trap"), ("had played one before", "u.trap_back"), ("finished it", "u.trap_done"), ("pressed share", "u.trap_share")):
+        print(f"  {label:<28}{total[key]:>6}  {pct(total[key], total['u.trap'])}")
+    print(f"  traps found                 {total['trap.found']:>6}  {pct(total['trap.found'], total['trap.done'])} of those finished")
+
     breakdown("Where from (page views)", total, "view.ref.", of="view")
     breakdown("Tagged links (?from=)", total, "view.from.", of="view")
     breakdown("Devices (page views)", total, "view.dev.", ["phone", "tablet", "desktop"], of="view")
