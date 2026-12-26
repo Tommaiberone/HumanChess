@@ -52,6 +52,7 @@ document.addEventListener('visibilitychange', async () => {
   if (outdated && !/^#\/(game|demo)\//.test(location.hash)) location.reload();
 });
 if (BUILD) $('.site-footer')?.append(` · version ${BUILD}`);
+$('.site-footer a[href="coffee.html"]')?.addEventListener('click', () => track('coffee'));
 trackView(); // anonymous counters, see stats.js and the privacy note on the About page
 
 let backend = null;

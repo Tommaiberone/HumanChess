@@ -58,26 +58,18 @@ def trap_page(index: str, site_url: str) -> str:
     return index.replace("<title>HumanChess</title>", head, 1)
 
 
-def position_page(demo: dict, demos: list[dict], site_url: str = "") -> str:
-    side = "White" if demo["side"] == "white" else "Black"
-    question = f"{side} to move. What would you play?"
-    where = f'{demo["opening"]}, {demo["elo_label"].replace(" vs ", " against ")}'
-    title = f'{demo["opening"]}: {side} to move, what would you play? | {NAME}'
-    description = (f"A real club game position ({where}). Pick your move, then compare the best, "
-                   "the simplest and the trickiest one.")
-    alt = f"Chess position, {side} to move. FEN: {demo['fen']}"
-    image = f"static/previews/{demo['id']}.png"
-    head = ""
-    if site_url:
-        url = site_url + position_file(demo["id"])
-        head = f'<link rel="canonical" href="{url}">\n  ' + preview_tags(title, description, url, site_url + image, alt)
-    facts, told = demo["advice"]["facts"], demo["advice"]["narration"]
-    answers = "".join(
-        f"<h3>{label}: {escape(facts[role]['move'])}</h3><p>{escape(told[role])}</p>"
-        for role, label in ROLES.items() if facts.get(role) and told.get(role))
-    others = "".join(
-        f'<li><a href="{position_file(d["id"])}">{escape(d["opening"])}, {"White" if d["side"] == "white" else "Black"} to move</a></li>'
-        for d in demos if d["id"] != demo["id"])
+COFFEE_FILE = "coffee.html"
+COFFEE_URL = "https://ko-fi.com/tommasobersani"
+
+
+def with_coffee(index: str) -> str:
+    """The footer of the app links to the coffee page, which only the exported site has."""
+    about = '<a href="#/about">About and privacy</a>'
+    return index.replace(about, f'{about} · <a href="{COFFEE_FILE}">Buy me a coffee</a>', 1)
+
+
+def shell(title: str, description: str, head: str, body: str) -> str:
+    """The frame of the pages that need no script."""
     return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -106,7 +98,50 @@ def position_page(demo: dict, demos: list[dict], site_url: str = "") -> str:
 <body>
   <header class="topbar"><a class="logo" href="./"><span class="logo-mark">♞</span>{NAME}</a></header>
   <main class="position">
-    <h1>{question}</h1>
+    {body}
+  </main>
+  <footer class="site-footer"><a href="./#/about">About and privacy</a> · <a href="{COFFEE_FILE}">Buy me a coffee</a> · Not affiliated with Chess.com or Lichess</footer>
+</body>
+</html>
+'''
+
+
+def coffee_page(site_url: str = "") -> str:
+    """A plain page that says what a tip is for and links to Ko-fi. Nothing of Ko-fi is loaded here."""
+    title, description = f"Buy me a coffee | {NAME}", f"{NAME} is free. If it helped you, you can buy its author a coffee."
+    head = ""
+    if site_url:
+        url = site_url + COFFEE_FILE
+        head = f'<link rel="canonical" href="{url}">\n  ' + preview_tags(title, description, url, f"{site_url}static/previews/home.png", HOME_ALT)
+    return shell(title, description, head, f'''<h1>Buy me a coffee</h1>
+    <p>{NAME} is free: no ads, no account, nothing locked. One person makes it in their spare time.</p>
+    <p>If it helped you find a better move, you can say thanks with a coffee. It is a tip: it unlocks nothing, and everything stays free if you do not.</p>
+    <p style="margin: 18px 0"><a class="btn primary" href="{COFFEE_URL}" target="_blank" rel="noopener">Buy me a coffee on Ko-fi ↗</a></p>
+    <p class="muted">The payment happens on Ko-fi, through PayPal. This site never sees your name or your card.</p>
+    <p>No coffee today? Sending the <a href="{TRAP_FILE}">trap of the day</a> to a friend helps just as much.</p>''')
+
+
+def position_page(demo: dict, demos: list[dict], site_url: str = "") -> str:
+    side = "White" if demo["side"] == "white" else "Black"
+    question = f"{side} to move. What would you play?"
+    where = f'{demo["opening"]}, {demo["elo_label"].replace(" vs ", " against ")}'
+    title = f'{demo["opening"]}: {side} to move, what would you play? | {NAME}'
+    description = (f"A real club game position ({where}). Pick your move, then compare the best, "
+                   "the simplest and the trickiest one.")
+    alt = f"Chess position, {side} to move. FEN: {demo['fen']}"
+    image = f"static/previews/{demo['id']}.png"
+    head = ""
+    if site_url:
+        url = site_url + position_file(demo["id"])
+        head = f'<link rel="canonical" href="{url}">\n  ' + preview_tags(title, description, url, site_url + image, alt)
+    facts, told = demo["advice"]["facts"], demo["advice"]["narration"]
+    answers = "".join(
+        f"<h3>{label}: {escape(facts[role]['move'])}</h3><p>{escape(told[role])}</p>"
+        for role, label in ROLES.items() if facts.get(role) and told.get(role))
+    others = "".join(
+        f'<li><a href="{position_file(d["id"])}">{escape(d["opening"])}, {"White" if d["side"] == "white" else "Black"} to move</a></li>'
+        for d in demos if d["id"] != demo["id"])
+    return shell(title, description, head, f'''<h1>{question}</h1>
     <p class="muted">{escape(where)}</p>
     <img src="{image}" width="1200" height="630" alt="{escape(alt)}">
     <details class="card"><summary>Show the three moves</summary>{answers}
@@ -115,12 +150,7 @@ def position_page(demo: dict, demos: list[dict], site_url: str = "") -> str:
     <h2>More positions</h2>
     <ul>{others}</ul>
     <h2>Now your own games</h2>
-    <p>{NAME} reviews your games the same way, free and in your browser: no account, and your games are not uploaded. <a href="./">Review a game</a></p>
-  </main>
-  <footer class="site-footer"><a href="./#/about">About and privacy</a> · Not affiliated with Chess.com or Lichess</footer>
-</body>
-</html>
-'''
+    <p>{NAME} reviews your games the same way, free and in your browser: no account, and your games are not uploaded. <a href="./">Review a game</a></p>''')
 
 
 def robots(site_url: str) -> str:
@@ -128,5 +158,5 @@ def robots(site_url: str) -> str:
 
 
 def sitemap(site_url: str, demos: list[dict]) -> str:
-    urls = "".join(f"<url><loc>{site_url}{page}</loc></url>" for page in ["", TRAP_FILE, *(position_file(d["id"]) for d in demos)])
+    urls = "".join(f"<url><loc>{site_url}{page}</loc></url>" for page in ["", TRAP_FILE, COFFEE_FILE, *(position_file(d["id"]) for d in demos)])
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n'

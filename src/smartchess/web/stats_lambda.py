@@ -52,11 +52,11 @@ FAILS = ("net", "mem", "engine", "other")
 # The sister sites: what each may count beyond the page views, and the tags its links carry.
 OTHER_SITES = {
     "manovra": {
-        "steps": ("lever", "time", "end", "share", "rival", "world"),
+        "steps": ("lever", "time", "end", "share", "rival", "world", "coffee"),
         "from": ("amico", "pagina"),
     },
     "jobradar": {
-        "steps": ("search", "offer", "share", "radar", "radar_match", "radar_save"),
+        "steps": ("search", "offer", "share", "radar", "radar_match", "radar_save", "coffee"),
         "from": ("amico",),
     },
 }
@@ -75,7 +75,7 @@ def site_of(origin: str) -> str:
 
 
 def allowed_keys(campaigns: tuple[str, ...]) -> frozenset[str]:
-    keys = {"view", "about", "explore", "pgn.ok", "pgn.fail", "review_done", "ai_start", "ai_ok", "ai_busy", "ai_fail"}
+    keys = {"view", "about", "coffee", "explore", "pgn.ok", "pgn.fail", "review_done", "ai_start", "ai_ok", "ai_busy", "ai_fail"}
     keys |= {f"view.ref.{r}" for r in REFS} | {f"view.dev.{d}" for d in DEVICES} | {f"view.lang.{x}" for x in LANGS}
     keys |= {f"view.from.{c}" for c in campaigns}
     keys |= {f"list.{s}.{r}" for s in ("chesscom", "lichess") for r in ("ok", "fail")}
@@ -102,7 +102,7 @@ def unique_kind(key: str, site: str = "") -> str | None:
         return "review_start"
     if key == "review_done":
         return "review_done"
-    return {"ai_start": "ai", "explore": "explore", "trap.view": "trap", "trap.back": "trap_back", "trap.done": "trap_done",
+    return {"ai_start": "ai", "explore": "explore", "coffee": "coffee", "trap.view": "trap", "trap.back": "trap_back", "trap.done": "trap_done",
             "trap.share": "trap_share"}.get(key)
 
 

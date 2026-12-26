@@ -86,7 +86,8 @@ def main() -> None:
     v = total["u.visitors"]
     print("\nWhat visitors did (of the visitors who came, counted once a day)")
     for label, key in (("loaded games or a PGN", "u.loaded"), ("started a review", "u.review_start"), ("finished a review", "u.review_done"),
-                       ("analysed a position", "u.explore"), ("pressed 'rewrite with AI'", "u.ai")):
+                       ("analysed a position", "u.explore"), ("pressed 'rewrite with AI'", "u.ai"),
+                       ("opened the coffee page", "u.coffee")):
         print(f"  {label:<28}{total[key]:>6}  {pct(total[key], v)}")
 
     print("\nTrap of the day (people, counted once a day)")

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from smartchess.web.pages import home_page, position_file, position_page, robots, sitemap, trap_page
+from smartchess.web.pages import coffee_page, home_page, position_file, position_page, robots, sitemap, trap_page, with_coffee
 
 SITE = "https://site.example/"
 STATIC = Path(__file__).parents[1] / "src/smartchess/web/static"
@@ -59,7 +59,7 @@ def test_the_home_page_has_a_preview_only_with_an_address():
 
 def test_search_engines_find_every_page():
     listed = re.findall(r"<loc>([^<]+)</loc>", sitemap(SITE, DEMOS))
-    assert listed == [SITE, f"{SITE}trap.html", *(SITE + position_file(d["id"]) for d in DEMOS)]
+    assert listed == [SITE, f"{SITE}trap.html", f"{SITE}coffee.html", *(SITE + position_file(d["id"]) for d in DEMOS)]
     assert f"Sitemap: {SITE}sitemap.xml" in robots(SITE)
 
 
@@ -73,3 +73,18 @@ def test_the_trap_of_the_day_is_the_app_with_its_own_preview():
     assert f'<link rel="canonical" href="{SITE}trap.html">' in page and f'href="{SITE}"' not in page
     assert '/static/app.js"></script>' in page
     assert "og:image" not in trap_page(index, "")
+
+
+def test_the_coffee_page_links_to_ko_fi_and_loads_nothing_from_it():
+    page = coffee_page(SITE)
+    assert 'href="https://ko-fi.com/tommasobersani" target="_blank" rel="noopener"' in page
+    assert "<script" not in page and 'src="http' not in page
+    assert "unlocks nothing" in page
+    assert f'<link rel="canonical" href="{SITE}coffee.html">' in page
+
+
+def test_the_footer_of_the_app_links_to_the_coffee_page_once():
+    index = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert "coffee.html" not in index  # only the exported site has the page
+    assert home_page(with_coffee(index), DEMOS, SITE).count('href="coffee.html"') == 1
+    assert trap_page(with_coffee(index), SITE).count('href="coffee.html"') == 1
