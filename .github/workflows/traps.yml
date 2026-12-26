@@ -1,0 +1,83 @@
+# Looks for new positions for the trap of the day (scripts/make_traps.py) and leaves them on a branch
+# as traps/candidates.json: a session checks them before they join static/traps.json. No access to the site.
+name: traps
+
+on:
+  push:
+    branches: ['traps/**']
+    paths: ['scripts/make_traps.py', '.github/workflows/traps.yml']
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long each of the 32 searches lasts
+        default: '40'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: traps
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.12
+      - name: Stockfish, the release the project uses
+        run: |
+          set -euo pipefail
+          URL=$(sed -nE 's/^STOCKFISH_URL = "(.*)"/\1/p' src/smartchess/web/aws.py)
+          mkdir -p engine && curl -fsSL --retry 5 "$URL" | tar -xz -C engine
+          BIN=$(find engine -type f -name 'stockfish*' -size +10M | head -1)
+          chmod +x "$BIN" && echo "SMARTCHESS_STOCKFISH=$PWD/$BIN" >> "$GITHUB_ENV"
+      - name: Search
+        env:
+          MINUTES: ${{ inputs.minutes || '3' }}
+          SHARD: ${{ matrix.shard }}
+          HF_HUB_DISABLE_PROGRESS_BARS: '1'
+        run: |
+          set -euo pipefail
+          uv run --no-sync python -c "from smartchess.maia import Maia3; Maia3('maia3-23m')" # the weights, once
+          pids=()
+          for i in 1 2 3 4; do
+            uv run --no-sync python scripts/make_traps.py find "found-$SHARD-$i.json" --seed "$((GITHUB_RUN_NUMBER * 1000 + SHARD * 10 + i))" --minutes "$MINUTES" &
+            pids+=($!)
+          done
+          for p in "${pids[@]}"; do wait "$p"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: found-${{ matrix.shard }}
+          path: found-*.json
+
+  collect:
+    needs: find
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: found-*
+          merge-multiple: true
+          path: found
+      - name: Leave the candidates on a branch
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          mkdir -p traps
+          PYTHONPATH=src uv run --no-project --with chess python scripts/make_traps.py merge traps/candidates.json found/*.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "found-traps/$RUN"
+          git add traps/candidates.json
+          git commit -m "Trap candidates from run $RUN"
+          git push -f origin "found-traps/$RUN"
