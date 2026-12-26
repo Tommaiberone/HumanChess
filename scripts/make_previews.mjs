@@ -1,5 +1,5 @@
 // The pictures shown when a link to the site is shared (static/previews/*.png, 1200×630): one for the
-// home page and one per demo position, as a question, never with the answer.
+// home page, one for the trap of the day and one per demo position, as a question, never with the answer.
 // Usage: pnpm run build && CHROMIUM=/usr/bin/google-chrome node scripts/make_previews.mjs   (again when demos.json changes)
 import { mkdirSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
@@ -47,6 +47,7 @@ async function draw(name, ...args) {
   console.log('wrote', name);
 }
 await draw('home', demos.find(d => d.id === 'three-roads') ?? demos[0], 'The best move isn’t always the one to play', 'Free game review: the best, the simplest and the trickiest move.');
+await draw('trap', demos.find(d => d.id === 'h4-trap') ?? demos[0], 'Can you find the trap?', 'A new position every day. Three tries, one move most players fall for.');
 for (const d of demos) {
   await draw(d.id, d, `${d.side === 'white' ? 'White' : 'Black'} to move. What would you play?`, `${d.opening}, ${d.elo_label.replace('vs', 'against')}`);
 }

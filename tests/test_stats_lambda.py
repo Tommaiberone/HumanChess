@@ -122,3 +122,13 @@ def test_every_counter_the_page_can_send_is_on_the_servers_list():
         # a ${...} part stands for any one segment of the name
         rx = re.compile("^" + "[^.]+".join(re.escape(part) for part in re.split(r"\$\{[^}]*\}", pattern)) + "$")
         assert any(rx.match(k) for k in allowed), f"the page sends {pattern!r}, which the server does not accept"
+
+
+def test_every_counter_of_the_page_is_on_the_list():
+    import re
+    from pathlib import Path
+
+    app = (Path(stats_lambda.__file__).parent / "static/app.js").read_text(encoding="utf-8")
+    traps = set(re.findall(r"track\('(trap\.[a-z]+)'\)", app))
+    assert traps == {"trap.view", "trap.back", "trap.done", "trap.found", "trap.share"}
+    assert traps <= allowed_keys(())

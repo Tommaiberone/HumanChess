@@ -82,6 +82,33 @@ if (shown.length !== 3 || !/Trickiest: h4/.test(shown[2])) throw new Error(`chal
 await page.goto(`${base}#/c?f=nonsense&b=e1g1`);
 await page.waitForSelector('.error', { timeout: 15000 });
 console.log('challenge link: position, three moves, bad link refused');
+// The trap of the day: its own page opens it, a wrong try is explained, the trap ends it, the result is kept.
+await page.goto(`${base}trap.html`);
+await page.waitForSelector('.trap cg-board piece', { timeout: 15000 });
+const trap = JSON.parse(readFileSync(join(SITE, 'static/traps.json'), 'utf-8'))[0];
+await page.goto(`${base}trap.html#/trap/1`);
+await page.waitForFunction(() => /#1$/.test(document.querySelector('.trap h1')?.textContent ?? ''));
+await page.waitForTimeout(300);
+const tryMove = async uci => {
+  const box = await page.locator('.trap cg-board').boundingBox();
+  const white = trap.fen.split(' ')[1] === 'w';
+  for (const sq of [uci.slice(0, 2), uci.slice(2, 4)]) {
+    const f = sq.charCodeAt(0) - 97, r = Number(sq[1]) - 1;
+    await page.mouse.click(box.x + ((white ? f : 7 - f) + 0.5) * box.width / 8, box.y + ((white ? 7 - r : r) + 0.5) * box.height / 8);
+    await page.waitForTimeout(120);
+  }
+  await page.waitForTimeout(900);
+};
+await tryMove(Object.keys(trap.moves).find(u => trap.moves[u].loss && u.length === 4));
+if (!/costs too much/.test(await page.locator('.trap-list').innerText())) throw new Error('trap: a bad try is not explained');
+await tryMove(trap.trap);
+const won = await page.locator('.trap-panel').innerText();
+if (!/You found the trap/.test(won) || !won.includes(`${trap.falls[2]}%`) || /null|undefined|NaN/.test(won)) throw new Error(`trap result: ${won}`);
+await page.goto(`${base}#/`);
+await page.waitForSelector('.trap-banner');
+await page.goto(`${base}trap.html#/trap/1`);
+await page.waitForFunction(() => /You found the trap/.test(document.querySelector('.trap-panel')?.textContent ?? ''));
+console.log('trap of the day: tried, found, remembered');
 await page.goto(base);
 await page.waitForSelector('.demo-stage .options', { timeout: 15000 });
 

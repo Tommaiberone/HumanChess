@@ -56,6 +56,8 @@ def allowed_keys(campaigns: tuple[str, ...]) -> frozenset[str]:
     keys |= {f"review_abandon.secs.{b}" for b in labels(SECS_EDGES)} | {"review_abandon"}
     keys |= {f"review_fail.{w}" for w in FAILS}
     keys |= {f"leave.dur.{b}" for b in labels(DUR_EDGES)}
+    # The trap of the day: opened, by someone who had played before, finished, found, shared.
+    keys |= {"trap.view", "trap.back", "trap.done", "trap.found", "trap.share"}
     return frozenset(keys)
 
 
@@ -69,7 +71,8 @@ def unique_kind(key: str) -> str | None:
         return "review_start"
     if key == "review_done":
         return "review_done"
-    return {"ai_start": "ai", "explore": "explore"}.get(key)
+    return {"ai_start": "ai", "explore": "explore", "trap.view": "trap", "trap.back": "trap_back", "trap.done": "trap_done",
+            "trap.share": "trap_share"}.get(key)
 
 
 class Rejected(Exception):

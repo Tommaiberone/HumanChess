@@ -85,5 +85,5 @@ variable "llm_per_day" {
 variable "stats_campaigns" {
   description = "Names a link may carry as ?from=<name> to count visits per post (comma separated, [a-z0-9] only)."
   type        = string
-  default     = "chess,chessbeginners,lichess,chessprogramming,hn,x,friends"
+  default     = "chess,chessbeginners,lichess,chessprogramming,hn,x,friends,challenge,trap"
 }

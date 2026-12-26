@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from smartchess.web.pages import home_page, position_file, position_page, robots, sitemap
+from smartchess.web.pages import home_page, position_file, position_page, robots, sitemap, trap_page
 
 SITE = "https://site.example/"
 STATIC = Path(__file__).parents[1] / "src/smartchess/web/static"
@@ -59,5 +59,17 @@ def test_the_home_page_has_a_preview_only_with_an_address():
 
 def test_search_engines_find_every_page():
     listed = re.findall(r"<loc>([^<]+)</loc>", sitemap(SITE, DEMOS))
-    assert listed == [SITE, *(SITE + position_file(d["id"]) for d in DEMOS)]
+    assert listed == [SITE, f"{SITE}trap.html", *(SITE + position_file(d["id"]) for d in DEMOS)]
     assert f"Sitemap: {SITE}sitemap.xml" in robots(SITE)
+
+
+def test_the_trap_of_the_day_is_the_app_with_its_own_preview():
+    index = (STATIC / "index.html").read_text(encoding="utf-8").replace(
+        "<title>", f'<link rel="canonical" href="{SITE}">\n  <title>', 1)
+    page = trap_page(index, SITE)
+    assert picture_size(STATIC / "previews/trap.png") == (1200, 630)
+    assert meta(page, "og:image") == f"{SITE}static/previews/trap.png"
+    assert meta(page, "og:description") == meta(page, "description") != meta(home_page(index, DEMOS, SITE), "description")
+    assert f'<link rel="canonical" href="{SITE}trap.html">' in page and f'href="{SITE}"' not in page
+    assert '/static/app.js"></script>' in page
+    assert "og:image" not in trap_page(index, "")

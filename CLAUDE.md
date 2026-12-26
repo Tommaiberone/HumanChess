@@ -36,6 +36,14 @@ As REGOLE-COMUNI says: commit on `main` and push. A push that touches `src/smart
   its name there (a test checks it), and the About page's privacy text must stay true.
 - Read the numbers with `uv run --no-project --with boto3 python scripts/stats.py`.
 
+## Trap of the day
+
+- `static/traps.json` is the list, in order: trap 1 is 2026-12-26, one a day by the visitor's calendar, then it starts
+  over. Never reorder or remove what has already come out: append with `scripts/make_traps.py merge`.
+- New candidates come from the `traps` workflow (Maia against itself, then Stockfish), which leaves them on a
+  `found-traps/*` branch. Keep only the good ones and check them again with a deeper engine before adding them.
+- The percentages are Maia's estimates: every text must say so.
+
 ## Where things are
 
 - Weekly run log: docs/growth-log.md (in English).
