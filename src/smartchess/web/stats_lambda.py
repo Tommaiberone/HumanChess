@@ -56,7 +56,7 @@ OTHER_SITES = {
         "from": ("amico", "pagina"),
     },
     "jobradar": {
-        "steps": ("search", "offer", "share", "radar", "radar_match", "radar_save", "coffee"),
+        "steps": ("search", "offer", "share", "radar", "radar_match", "radar_save", "coffee", "call"),
         "from": ("amico",),
     },
 }
