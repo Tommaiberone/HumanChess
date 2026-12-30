@@ -88,3 +88,34 @@ def test_the_footer_of_the_app_links_to_the_coffee_page_once():
     assert "coffee.html" not in index  # only the exported site has the page
     assert home_page(with_coffee(index), DEMOS, SITE).count('href="coffee.html"') == 1
     assert trap_page(with_coffee(index), SITE).count('href="coffee.html"') == 1
+
+
+TRAPS = json.loads((STATIC / "traps.json").read_text(encoding="utf-8"))
+
+
+def test_a_trap_page_exists_only_for_traps_everybody_has_seen():
+    from datetime import date
+    from smartchess.web.pages import traps_out
+    assert traps_out(TRAPS, date(2026, 12, 26)) == []  # today's trap is not spoiled
+    assert [n for n, _ in traps_out(TRAPS, date(2026, 12, 30))] == [1, 2, 3, 4]
+    assert len(traps_out(TRAPS, date(2030, 1, 1))) == len(TRAPS)  # the list starts over in the app, not here
+
+
+def test_trap_pages_ask_first_and_are_all_different():
+    from datetime import date
+    from smartchess.web.pages import archive_page, trap_entry_page, trap_file, traps_out
+    out = traps_out(TRAPS, date(2027, 3, 1))
+    pages = {n: trap_entry_page(n, t, out, SITE) for n, t in out}
+    assert len({meta(p, "og:title") for p in pages.values()}) == len(out)
+    for n, t in out:
+        html = pages[n]
+        assert f'<link rel="canonical" href="{SITE}{trap_file(n)}">' in html
+        assert f'href="./#/trap/{n}"' in html
+        before, answer = html.split("<details", 1)
+        assert "estimate" in answer and html.count("<svg") == 1
+        assert "Maia estimates" in meta(html, "description")
+        assert "<b>" not in before
+    archive = archive_page(out, SITE)
+    assert all(trap_file(n) in archive for n, _ in out)
+    listed = re.findall(r"<loc>([^<]+)</loc>", sitemap(SITE, DEMOS, [n for n, _ in out]))
+    assert all(f"{SITE}{trap_file(n)}" in listed for n, _ in out) and f"{SITE}traps.html" in listed

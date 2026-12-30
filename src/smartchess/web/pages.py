@@ -5,7 +5,10 @@ would play and hides the answer; the pictures come from scripts/make_previews.mj
 from __future__ import annotations
 
 import re
+from datetime import date
 from html import escape
+
+import chess
 
 NAME = "HumanChess"
 HOME_TITLE = "HumanChess: free chess game review for human players"
@@ -153,10 +156,117 @@ def position_page(demo: dict, demos: list[dict], site_url: str = "") -> str:
     <p>{NAME} reviews your games the same way, free and in your browser: no account, and your games are not uploaded. <a href="./">Review a game</a></p>''')
 
 
+ARCHIVE_FILE = "traps.html"
+FIRST_TRAP_DAY = date(2026, 12, 26)  # trap number 1, as in trap.js
+LEVEL = 1500  # as in trap.js
+LEVELS = (900, 1200, 1500, 1800, 2100, 2400)
+GLYPHS = dict(zip("KQRBNPkqrbnp", "♚♛♜♝♞♟♚♛♜♝♞♟"))
+
+
+def trap_file(n: int) -> str:
+    return f"trap-{n}.html"
+
+
+def traps_out(traps: list[dict], today: date) -> list[tuple[int, dict]]:
+    """The traps everybody has already seen, wherever they live: up to yesterday (UTC), so that nobody's
+    trap of the day is spoiled by a page. The list starts over when it ends, as in the app."""
+    last = (today - FIRST_TRAP_DAY).days
+    return [(n, traps[n - 1]) for n in range(1, min(last, len(traps)) + 1)]
+
+
+def side_to_move(trap: dict) -> str:
+    return "White" if chess.Board(trap["fen"]).turn == chess.WHITE else "Black"
+
+
+def board_svg(fen: str, label: str) -> str:
+    """The position as a small inline picture, from the side to move. No script, no image file."""
+    board = chess.Board(fen)
+    flip = board.turn == chess.BLACK
+    parts = []
+    for sq in chess.SQUARES:
+        file, rank = chess.square_file(sq), chess.square_rank(sq)
+        x, y = (7 - file, rank) if flip else (file, 7 - rank)
+        fill = "#b58863" if (file + rank) % 2 == 0 else "#f0d9b5"
+        parts.append(f'<rect x="{x * 50}" y="{y * 50}" width="50" height="50" fill="{fill}"/>')
+        piece = board.piece_at(sq)
+        if piece:
+            white = piece.color == chess.WHITE
+            parts.append(f'<text x="{x * 50 + 25}" y="{y * 50 + 40}" text-anchor="middle" font-size="40" '
+                         f'fill="{"#fff" if white else "#111"}" stroke="{"#111" if white else "#fff"}" '
+                         f'stroke-width="{1 if white else 0.6}" paint-order="stroke">{GLYPHS[piece.symbol()]}</text>')
+    return (f'<svg class="trap-board" viewBox="0 0 400 400" role="img" aria-label="{escape(label)}" '
+            'style="width:100%;max-width:420px;height:auto;display:block;margin:18px 0;border-radius:6px" '
+            f'font-family="Segoe UI Symbol, DejaVu Sans, Apple Symbols, sans-serif">{"".join(parts)}</svg>')
+
+
+def san_after(fen: str, *ucis: str) -> list[str]:
+    board = chess.Board(fen)
+    out = []
+    for uci in ucis:
+        move = chess.Move.from_uci(uci)
+        out.append(board.san(move))
+        board.push(move)
+    return out
+
+
+def trap_entry_page(n: int, trap: dict, out: list[tuple[int, dict]], site_url: str = "") -> str:
+    """One page per trap already out: the position and the question, the answer behind a click."""
+    side = side_to_move(trap)
+    other = "Black" if side == "White" else "White"
+    fall = trap["falls"][LEVELS.index(LEVEL)]
+    title = f"Chess trap #{n}: {side} to move, can you find it? | {NAME}"
+    description = (f"A club-level position where one sound move catches about {fall}% of {LEVEL}-rated players, "
+                   "Maia estimates. Can you find it? Free, no account.")
+    alt = f"Chess position, {side} to move. FEN: {trap['fen']}"
+    head = ""
+    if site_url:
+        url = site_url + trap_file(n)
+        head = f'<link rel="canonical" href="{url}">\n  ' + preview_tags(title, description, url, f"{site_url}static/previews/trap.png", TRAP_ALT)
+    mine, bait = san_after(trap["fen"], trap["trap"], trap["bait"])
+    right = san_after(trap["fen"], trap["trap"], trap["right"])[1]
+    answer = (f'<p>The move is <b>{escape(mine)}</b>. It looks fine, and it is: about {fall}% of '
+              f'{LEVEL}-rated players would answer it badly, Maia estimates.</p>'
+              f'<p>The tempting reply is <b>{escape(bait)}</b> (Maia estimates {trap["bait_share"]}% would play it). '
+              f'It runs into <b>{escape(trap["punish"][0])}</b>, and {other} gives up about {trap["drop"]} points of winning chances. '
+              f'The right answer was <b>{escape(right)}</b>.</p>'
+              '<p class="muted">Percentages are Maia’s estimates, not counts of real games. Engine: Stockfish.</p>')
+    have = {k for k, _ in out}
+    near = "".join(f'<a href="{trap_file(m)}">{label}</a> · ' for m, label in ((n - 1, "← Previous trap"), (n + 1, "Next trap →")) if m in have)
+    return shell(title, description, head, f'''<h1>Trap #{n}: {side} to move. What would you play?</h1>
+    <p class="muted">One sound move here is answered badly by most {LEVEL}-rated players. Find it.</p>
+    {board_svg(trap["fen"], alt)}
+    <details class="card"><summary>Show the answer</summary>{answer}</details>
+    <p><a class="btn primary" href="./#/trap/{n}">Try it on the board</a></p>
+    <p>{near}<a href="{ARCHIVE_FILE}">All traps so far</a></p>
+    <h2>Now your own games</h2>
+    <p>{NAME} reviews your games the same way, free and in your browser: no account, and your games are not uploaded. <a href="./">Review a game</a></p>''')
+
+
+def archive_page(out: list[tuple[int, dict]], site_url: str = "") -> str:
+    title = f"Chess trap archive: positions most players get wrong | {NAME}"
+    description = "Every past trap of the day: a club position, a question, and the answer behind a click."
+    head = ""
+    if site_url:
+        url = site_url + ARCHIVE_FILE
+        head = f'<link rel="canonical" href="{url}">\n  ' + preview_tags(title, description, url, f"{site_url}static/previews/trap.png", TRAP_ALT)
+    items = "".join(f'<li><a href="{trap_file(n)}">Trap #{n}: {side_to_move(t)} to move</a></li>' for n, t in reversed(out))
+    return shell(title, description, head, f'''<h1>Trap archive</h1>
+    <p>One position a day, the same for everybody. Each page asks what you would play and keeps the answer behind a click.</p>
+    <ul>{items}</ul>
+    <p><a class="btn primary" href="{TRAP_FILE}">Today’s trap</a></p>''')
+
+
+def with_archive(index: str) -> str:
+    about = f'<a href="{COFFEE_FILE}">Buy me a coffee</a>'
+    return index.replace(about, f'<a href="{ARCHIVE_FILE}">Past traps</a> · {about}', 1)
+
+
 def robots(site_url: str) -> str:
     return f"User-agent: *\nAllow: /\n\nSitemap: {site_url}sitemap.xml\n"
 
 
-def sitemap(site_url: str, demos: list[dict]) -> str:
-    urls = "".join(f"<url><loc>{site_url}{page}</loc></url>" for page in ["", TRAP_FILE, COFFEE_FILE, *(position_file(d["id"]) for d in demos)])
+def sitemap(site_url: str, demos: list[dict], trap_numbers: list[int] = ()) -> str:
+    pages = ["", TRAP_FILE, COFFEE_FILE, *([ARCHIVE_FILE] if trap_numbers else []), *(trap_file(n) for n in trap_numbers),
+             *(position_file(d["id"]) for d in demos)]
+    urls = "".join(f"<url><loc>{site_url}{page}</loc></url>" for page in pages)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n'

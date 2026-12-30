@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
-from .pages import COFFEE_FILE, TRAP_FILE, coffee_page, home_page, position_file, position_page, robots, sitemap, trap_page, with_coffee
+from .pages import (ARCHIVE_FILE, COFFEE_FILE, TRAP_FILE, archive_page, coffee_page, home_page, position_file, position_page,
+                    robots, sitemap, trap_entry_page, trap_file, trap_page, traps_out, with_archive, with_coffee)
 from .service import STATIC_DIR
 
 MODE_META = '<meta name="smartchess-mode" content="browser">'
@@ -55,7 +57,7 @@ def demos(static_dir: Path = STATIC_DIR) -> list[dict]:
 
 
 def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_url: str = "",
-                site_url: str = "") -> list[str]:
+                site_url: str = "", today=None) -> list[str]:
     """Write the site to `out` and return the ids of its demo situations."""
     if not (STATIC_DIR / "dist" / "backend.js").exists():
         raise SystemExit("The browser bundles are missing: run `pnpm install && pnpm run build` first")
@@ -64,7 +66,12 @@ def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_ur
     shutil.copytree(STATIC_DIR, out / "static", ignore=shutil.ignore_patterns("login.html", "login.js", "index.html"))
     shown = demos(STATIC_DIR)
 
+    today = today or datetime.now(timezone.utc).date()
+    traps = json.loads((STATIC_DIR / "traps.json").read_text(encoding="utf-8"))
+    past = traps_out(traps, today)  # a page for each trap everybody has already seen
     index = with_coffee((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    if past:
+        index = with_archive(index)
     meta = head_meta(llm_url, build_id(out / "static", index), stats_url, site_url)
     index = index.replace('<meta charset="utf-8">', f'<meta charset="utf-8">\n  {meta}', 1)
     (out / "index.html").write_text(home_page(index, shown, site_url), encoding="utf-8")
@@ -72,9 +79,13 @@ def export_site(out: Path, data: Path | None = None, llm_url: str = "", stats_ur
     (out / COFFEE_FILE).write_text(coffee_page(site_url), encoding="utf-8")
     for demo in shown:
         (out / position_file(demo["id"])).write_text(position_page(demo, shown, site_url), encoding="utf-8")
+    for n, trap in past:
+        (out / trap_file(n)).write_text(trap_entry_page(n, trap, past, site_url), encoding="utf-8")
+    if past:
+        (out / ARCHIVE_FILE).write_text(archive_page(past, site_url), encoding="utf-8")
     if site_url:
         (out / "robots.txt").write_text(robots(site_url), encoding="utf-8")
-        (out / "sitemap.xml").write_text(sitemap(site_url, shown), encoding="utf-8")
+        (out / "sitemap.xml").write_text(sitemap(site_url, shown, [n for n, _ in past]), encoding="utf-8")
     (out / ".nojekyll").write_text("", encoding="utf-8")  # GitHub Pages: serve every file as it is
     return [d.get("id", "") for d in shown]
 
